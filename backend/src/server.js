@@ -84,6 +84,8 @@ function getDefaultFromDate(daysBack = 7) {
 }
 
 /* ---------- 1. Health & Live Tally Connection Status ---------- */
+let lastDiskCompaniesFetchAt = 0;
+const DISK_COMPANIES_TTL_MS = 60_000;
 
 app.get('/api/status', async (req, res) => {
   const opts = getTallyOptions(req);
@@ -97,15 +99,28 @@ app.get('/api/status', async (req, res) => {
     });
     const companies = parseCompaniesXml(rawXml);
 
-    let companiesOnDisk = [];
-    try {
-      const diskXml = await postToTally(buildGetCompaniesOnDiskXml(), {
-        tallyUrl: opts.tallyUrl,
-        timeoutMs: Math.min(opts.timeoutMs, 4000),
-      });
-      companiesOnDisk = parseCompaniesOnDiskXml(diskXml);
-    } catch {
-      companiesOnDisk = [];
+    let companiesOnDisk = state.cache.companiesOnDisk || [];
+    const shouldRefreshDisk =
+      req.query.refresh === '1' ||
+      companiesOnDisk.length === 0 ||
+      Date.now() - lastDiskCompaniesFetchAt > DISK_COMPANIES_TTL_MS;
+
+    if (shouldRefreshDisk) {
+      // Brief pause prevents TallyPrime Silver's single-threaded HTTP server from resetting back-to-back sockets
+      await new Promise((r) => setTimeout(r, 150));
+      try {
+        const diskXml = await postToTally(buildGetCompaniesOnDiskXml(), {
+          tallyUrl: opts.tallyUrl,
+          timeoutMs: Math.min(opts.timeoutMs, 6000),
+        });
+        const parsedDisk = parseCompaniesOnDiskXml(diskXml);
+        if (parsedDisk.length > 0) {
+          companiesOnDisk = parsedDisk;
+          lastDiskCompaniesFetchAt = Date.now();
+        }
+      } catch {
+        // Keep previous cached companiesOnDisk on transient reset
+      }
     }
 
     const activeCompany =
