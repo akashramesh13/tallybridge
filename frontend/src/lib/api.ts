@@ -85,7 +85,7 @@ export interface BackendStatusResponse {
 
 export interface SyncQueueItem {
   queueId: string;
-  entityType: 'ledger' | 'stock_item' | 'voucher';
+  entityType: 'ledger' | 'stock_item' | 'stock_item_alter' | 'voucher';
   label: string;
   status: 'pending' | 'failed' | 'synced';
   attempts: number;
@@ -262,6 +262,22 @@ export const tallyApi = {
   }) =>
     apiRequest<WriteApiResponse>('/api/stock-items', {
       method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateStockItem: (payload: {
+    originalName?: string;
+    name: string;
+    hsn: string;
+    hsnOnly?: boolean;
+    group?: string;
+    unit?: string;
+    gstRate?: number;
+    taxability?: string;
+    queueIfOffline?: boolean;
+  }) =>
+    apiRequest<WriteApiResponse>('/api/stock-items', {
+      method: 'PUT',
       body: JSON.stringify(payload),
     }),
 

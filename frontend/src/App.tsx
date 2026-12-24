@@ -806,8 +806,47 @@ export default function App() {
     }
   }
 
-  // Save Product (local + optional Tally sync)
-  async function handleSaveProduct(product: Product, syncToTally: boolean) {
+  // Retroactively update HSN on an existing product (locally + in Tally)
+  async function handleUpdateProductHsn(product: Product, rawHsn: string) {
+    const cleanHsn = rawHsn.trim();
+    if (!cleanHsn) return;
+
+    setAppState((prev) => ({
+      ...prev,
+      products: prev.products.map((p) =>
+        p.id === product.id ? { ...p, hsn: cleanHsn } : p,
+      ),
+    }));
+
+    if (backendReachable) {
+      try {
+        const res = await tallyApi.updateStockItem({
+          originalName: product.name,
+          name: product.name,
+          hsn: cleanHsn,
+          hsnOnly: true,
+          queueIfOffline: true,
+        });
+        if (res.synced) {
+          notify('success', `Updated HSN (${cleanHsn}) on "${product.name}" in Tally.`);
+        } else if (res.queued) {
+          notify('info', `Updated HSN (${cleanHsn}) on "${product.name}". Queued for Tally sync.`);
+          void refreshBackendStatus(true);
+        }
+      } catch (err) {
+        notify('error', err instanceof Error ? err.message : `Could not update HSN on "${product.name}" in Tally.`);
+      }
+    } else {
+      notify('success', `Updated HSN (${cleanHsn}) on "${product.name}".`);
+    }
+  }
+
+  // Save Product (local + optional Tally Create/Alter sync)
+  async function handleSaveProduct(
+    product: Product,
+    syncToTally: boolean,
+    originalProduct?: Product | null,
+  ) {
     setAppState((prev) => {
       const exists = prev.products.some((p) => p.id === product.id);
       return {
@@ -824,21 +863,50 @@ export default function App() {
 
     if (syncToTally && backendReachable) {
       try {
-        const res = await tallyApi.createStockItem({
-          name: product.name,
-          group: product.group,
-          unit: product.unit,
-          hsn: product.hsn,
-          gstRate: product.gstRate,
-          openingQty: product.stockQty,
-          openingRatePaise: product.purchasePricePaise || product.salePricePaise,
-          queueIfOffline: true,
-        });
-        if (res.synced) {
-          notify('success', `Added "${product.name}" and synced to Tally.`);
-        } else if (res.queued) {
-          notify('info', `Added "${product.name}". Queued to push to Tally when open.`);
-          void refreshBackendStatus(true);
+        if (originalProduct) {
+          const onlyHsnChanged =
+            originalProduct.name === product.name &&
+            originalProduct.group === product.group &&
+            originalProduct.unit === product.unit &&
+            originalProduct.gstRate === product.gstRate &&
+            originalProduct.taxTreatment === product.taxTreatment &&
+            originalProduct.hsn.trim() !== product.hsn.trim() &&
+            Boolean(product.hsn.trim());
+
+          const res = await tallyApi.updateStockItem({
+            originalName: originalProduct.name,
+            name: product.name,
+            hsn: product.hsn,
+            hsnOnly: onlyHsnChanged,
+            group: product.group,
+            unit: product.unit,
+            gstRate: product.gstRate,
+            taxability: product.taxTreatment === 'taxable' ? 'Taxable' : 'Exempt',
+            queueIfOffline: true,
+          });
+          if (res.synced) {
+            notify('success', `Updated "${product.name}" in Tally.`);
+          } else if (res.queued) {
+            notify('info', `Updated "${product.name}". Queued to sync to Tally when open.`);
+            void refreshBackendStatus(true);
+          }
+        } else {
+          const res = await tallyApi.createStockItem({
+            name: product.name,
+            group: product.group,
+            unit: product.unit,
+            hsn: product.hsn,
+            gstRate: product.gstRate,
+            openingQty: product.stockQty,
+            openingRatePaise: product.purchasePricePaise || product.salePricePaise,
+            queueIfOffline: true,
+          });
+          if (res.synced) {
+            notify('success', `Added "${product.name}" and synced to Tally.`);
+          } else if (res.queued) {
+            notify('info', `Added "${product.name}". Queued to push to Tally when open.`);
+            void refreshBackendStatus(true);
+          }
         }
       } catch (err) {
         notify('error', err instanceof Error ? err.message : 'Tally rejected the stock item.');
@@ -893,21 +961,41 @@ export default function App() {
       tallySyncError,
     };
 
+    // Detect retroactively added or changed HSN codes on line items -> update the matching products!
+    const hsnUpdates = new Map<string, { product: Product; hsn: string }>();
+    for (const item of finalVoucher.items) {
+      const nextHsn = item.hsn.trim();
+      if (!nextHsn) continue;
+      const matched =
+        (item.productId
+          ? appState.products.find((p) => p.id === item.productId)
+          : undefined) ??
+        appState.products.find(
+          (p) => p.name.trim().toLowerCase() === item.name.trim().toLowerCase(),
+        );
+      if (matched && matched.hsn.trim() !== nextHsn) {
+        hsnUpdates.set(matched.id, { product: matched, hsn: nextHsn });
+      }
+    }
+
     setAppState((prev) => {
-      const updatedProducts = isAlter
-        ? prev.products
-        : prev.products.map((prod) => {
-            if (prod.isService) return prod;
-            const delta = finalVoucher.items
-              .filter((item) => item.productId === prod.id)
-              .reduce((sum, item) => sum + item.qty, 0);
-            if (delta === 0) return prod;
+      const updatedProducts = prev.products.map((prod) => {
+        const hsnPatch = hsnUpdates.get(prod.id);
+        let nextProd = hsnPatch ? { ...prod, hsn: hsnPatch.hsn } : prod;
+        if (!isAlter && !prod.isService) {
+          const delta = finalVoucher.items
+            .filter((item) => item.productId === prod.id)
+            .reduce((sum, item) => sum + item.qty, 0);
+          if (delta !== 0) {
             const nextQty =
               finalVoucher.type === 'sale'
-                ? Math.max(0, prod.stockQty - delta)
-                : prod.stockQty + delta;
-            return { ...prod, stockQty: nextQty };
-          });
+                ? Math.max(0, nextProd.stockQty - delta)
+                : nextProd.stockQty + delta;
+            nextProd = { ...nextProd, stockQty: nextQty };
+          }
+        }
+        return nextProd;
+      });
 
       const existsLocally = prev.vouchers.some((v) => v.id === finalVoucher.id);
       const nextVouchers = existsLocally
@@ -933,6 +1021,33 @@ export default function App() {
             },
       };
     });
+
+    if (hsnUpdates.size > 0 && backendReachable) {
+      void (async () => {
+        let syncedCount = 0;
+        let queuedCount = 0;
+        for (const { product, hsn } of hsnUpdates.values()) {
+          try {
+            const res = await tallyApi.updateStockItem({
+              originalName: product.name,
+              name: product.name,
+              hsn,
+              hsnOnly: true,
+              queueIfOffline: true,
+            });
+            if (res.synced) syncedCount += 1;
+            else if (res.queued) queuedCount += 1;
+          } catch {
+            // Surface summary below if needed
+          }
+        }
+        if (syncedCount > 0) {
+          notify('success', `Updated HSN on ${syncedCount} product(s) in Tally.`);
+        } else if (queuedCount > 0) {
+          notify('info', `Queued HSN update for ${queuedCount} product(s).`);
+        }
+      })();
+    }
 
     setDuplicateDraft(null);
     setEditingVoucher(null);
@@ -1232,6 +1347,7 @@ export default function App() {
               lastCreatedProduct={lastCreatedProduct}
               onConsumeLastCreatedProduct={() => setLastCreatedProduct(null)}
               onSaveVoucher={handleSaveVoucher}
+              onUpdateProductHsn={handleUpdateProductHsn}
               onPreviewDraft={setPreviewVoucher}
             />
           )}
@@ -1362,6 +1478,7 @@ export default function App() {
             <ReportsView
               products={appState.products}
               tallyConnected={tallyConnected}
+              onUpdateProductHsn={handleUpdateProductHsn}
               onNotify={notify}
             />
           )}

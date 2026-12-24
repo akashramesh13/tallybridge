@@ -40,7 +40,7 @@ export function validateGstin(raw: string): GstinValidationResult {
       stateName: null,
       pan: null,
       checksumOk: true,
-      message: 'Optional (leave blank for B2C / Unregistered customer).',
+      message: 'Optional — leave blank if the customer has no GSTIN.',
     };
   }
 

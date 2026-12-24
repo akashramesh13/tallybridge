@@ -9,7 +9,7 @@ interface ProductModalProps {
   onClose: () => void;
   initialName?: string;
   editingProduct?: Product | null;
-  onSave: (product: Product, syncToTally: boolean) => Promise<void> | void;
+  onSave: (product: Product, syncToTally: boolean, originalProduct?: Product | null) => Promise<void> | void;
   tallyConnected: boolean;
 }
 
@@ -51,7 +51,7 @@ export function ProductModal({
       setStockQty(String(editingProduct.stockQty));
       setLowStockAlert(String(editingProduct.lowStockAlert));
       setIsService(editingProduct.isService);
-      setSyncToTally(false);
+      setSyncToTally(true);
     } else {
       setName(initialName);
       setGroup('Primary');
@@ -92,7 +92,7 @@ export function ProductModal({
         source: editingProduct?.source ?? 'local',
         createdAt: editingProduct?.createdAt ?? new Date().toISOString(),
       };
-      await onSave(product, syncToTally);
+      await onSave(product, syncToTally, editingProduct);
       onClose();
     } finally {
       setSaving(false);
@@ -294,20 +294,20 @@ export function ProductModal({
           </div>
         </div>
 
-        {!editingProduct && (
-          <label className="flex items-center gap-2.5 rounded-lg bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-sm text-slate-700 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={syncToTally}
-              onChange={(e) => setSyncToTally(e.target.checked)}
-              className="w-4 h-4 accent-brand-600"
-            />
-            <span>
-              Also push to Tally as a Stock Item
-              {!tallyConnected && ' (will wait in Sync Queue until Tally opens)'}
-            </span>
-          </label>
-        )}
+        <label className="flex items-center gap-2.5 rounded-lg bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-sm text-slate-700 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={syncToTally}
+            onChange={(e) => setSyncToTally(e.target.checked)}
+            className="w-4 h-4 accent-brand-600"
+          />
+          <span>
+            {editingProduct
+              ? 'Also update this product in Tally (HSN, name, unit & GST)'
+              : 'Also push to Tally as a Stock Item'}
+            {!tallyConnected && ' (will wait in Sync Queue until Tally opens)'}
+          </span>
+        </label>
 
         <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
           <button

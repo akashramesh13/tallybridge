@@ -32,13 +32,14 @@ export function PartiesView({
   const [roleFilter, setRoleFilter] = useState<'all' | 'customer' | 'supplier'>('all');
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return parties
       .filter((p) => {
         if (roleFilter === 'customer' && p.role === 'supplier') return false;
         if (roleFilter === 'supplier' && p.role === 'customer') return false;
-        if (!q) return true;
-        return `${p.name} ${p.gstin} ${p.phone} ${p.city}`.toLowerCase().includes(q);
+        if (tokens.length === 0) return true;
+        const haystack = `${p.name} ${p.address} ${p.city} ${p.pincode} ${getStateName(p.stateCode)} ${p.phone} ${p.email} ${p.gstin} ${p.pan} ${p.notes}`.toLowerCase();
+        return tokens.every((tok) => haystack.includes(tok));
       })
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [parties, query, roleFilter]);
@@ -82,7 +83,7 @@ export function PartiesView({
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search by name, GSTIN, phone, or city…"
+            placeholder="Search by name, address, phone, city, or GSTIN…"
             className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-2 text-sm bg-white"
           />
         </div>
@@ -118,10 +119,12 @@ export function PartiesView({
                 </Badge>
               </div>
               <div className="text-xs text-slate-600 space-y-0.5">
-                <div>
-                  <strong>GSTIN:</strong>{' '}
-                  <span className="tabular-nums">{party.gstin || 'Unregistered (B2C)'}</span>
-                </div>
+                {party.gstin && (
+                  <div>
+                    <strong>GSTIN:</strong>{' '}
+                    <span className="tabular-nums">{party.gstin}</span>
+                  </div>
+                )}
                 <div>
                   <strong>State:</strong> {getStateName(party.stateCode)}
                 </div>
@@ -130,7 +133,7 @@ export function PartiesView({
                     <strong>Phone:</strong> {party.phone}
                   </div>
                 )}
-                {party.address && (
+                {(party.address || party.city || party.pincode) && (
                   <div className="text-slate-500 pt-0.5 line-clamp-2">
                     {[party.address, party.city, party.pincode].filter(Boolean).join(', ')}
                   </div>

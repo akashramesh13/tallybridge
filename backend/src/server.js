@@ -6,6 +6,7 @@ import cors from 'cors';
 import { config } from './config.js';
 import { createLocalStore } from './localStore.js';
 import {
+  buildAlterStockItemXml,
   buildCancelVoucherXml,
   buildCreateLedgerXml,
   buildCreateStockItemXml,
@@ -401,6 +402,98 @@ app.post('/api/stock-items', async (req, res) => {
   }
 });
 
+app.put('/api/stock-items', async (req, res) => {
+  const opts = getTallyOptions(req);
+  const body = req.body || {};
+  const originalName = typeof body.originalName === 'string' ? body.originalName.trim() : '';
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  const targetName = originalName || name;
+  const hsn = typeof body.hsn === 'string' ? body.hsn.trim() : '';
+  const hsnOnly = Boolean(body.hsnOnly);
+
+  if (!targetName) {
+    sendError(res, 400, 'Stock item name is required.');
+    return;
+  }
+
+  let xml;
+  try {
+    xml = buildAlterStockItemXml({
+      companyName: opts.companyName,
+      targetName,
+      name: name || targetName,
+      hsn,
+      hsnOnly,
+      group: typeof body.group === 'string' ? body.group.trim() : '',
+      unit: typeof body.unit === 'string' ? body.unit.trim() : '',
+      gstRate: body.gstRate !== undefined && body.gstRate !== null ? Number(body.gstRate) : null,
+      taxability: typeof body.taxability === 'string' ? body.taxability : 'Taxable',
+    });
+  } catch (err) {
+    sendError(res, 400, err instanceof Error ? err.message : 'Invalid stock item update.');
+    return;
+  }
+
+  // Always update local cache immediately so offline UI stays consistent
+  const applyLocalCacheUpdate = () => {
+    store.update((s) => {
+      const idx = s.cache.stockItems.findIndex(
+        (item) => item.name.toLowerCase() === targetName.toLowerCase(),
+      );
+      if (idx >= 0) {
+        const cur = s.cache.stockItems[idx];
+        s.cache.stockItems[idx] = {
+          ...cur,
+          name: hsnOnly ? cur.name : name || cur.name,
+          hsn: hsn || cur.hsn,
+          group: !hsnOnly && body.group ? String(body.group).trim() : cur.group,
+          unit: !hsnOnly && body.unit ? String(body.unit).trim() : cur.unit,
+        };
+      }
+      return s;
+    });
+  };
+
+  try {
+    const rawXml = await postToTally(xml, opts);
+    const result = parseTallyWriteResult(rawXml);
+    if (!result.success) {
+      sendError(res, 422, result.message, { tallyResult: result });
+      return;
+    }
+    applyLocalCacheUpdate();
+    res.json({ ok: true, synced: true, tallyResult: result });
+  } catch (err) {
+    applyLocalCacheUpdate();
+    if (body.queueIfOffline !== false) {
+      store.enqueueSyncItem({
+        entityType: 'stock_item_alter',
+        label: hsnOnly
+          ? `Update HSN (${hsn}): ${targetName}`
+          : `Update Stock Item: ${targetName}`,
+        payload: {
+          targetName,
+          name: name || targetName,
+          hsn,
+          hsnOnly,
+          group: typeof body.group === 'string' ? body.group.trim() : '',
+          unit: typeof body.unit === 'string' ? body.unit.trim() : '',
+          gstRate: body.gstRate !== undefined && body.gstRate !== null ? Number(body.gstRate) : null,
+          taxability: typeof body.taxability === 'string' ? body.taxability : 'Taxable',
+        },
+      });
+      res.status(202).json({
+        ok: true,
+        synced: false,
+        queued: true,
+        message: 'Tally is currently offline. Product update queued and will sync when Tally opens.',
+      });
+      return;
+    }
+    sendError(res, 503, err instanceof Error ? err.message : 'Could not reach Tally.');
+  }
+});
+
 /* ---------- 5. Vouchers (Sales & Purchases) with single-flight coalescing & fast cache ---------- */
 const voucherInFlight = new Map();
 const VOUCHER_CACHE_TTL_MS = 60_000;
@@ -635,6 +728,8 @@ app.post('/api/sync-queue/retry', async (req, res) => {
         xml = buildCreateLedgerXml({ companyName: opts.companyName, ...item.payload });
       } else if (item.entityType === 'stock_item') {
         xml = buildCreateStockItemXml({ companyName: opts.companyName, ...item.payload });
+      } else if (item.entityType === 'stock_item_alter') {
+        xml = buildAlterStockItemXml({ companyName: opts.companyName, ...item.payload });
       } else if (item.entityType === 'voucher') {
         xml = buildCreateVoucherXml({
           companyName: opts.companyName,

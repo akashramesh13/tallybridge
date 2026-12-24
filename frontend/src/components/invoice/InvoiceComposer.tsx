@@ -59,6 +59,7 @@ interface InvoiceComposerProps {
     voucher: Voucher,
     options: { openPreview: boolean; action: 'Create' | 'Alter' },
   ) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateProductHsn?: (product: Product, hsn: string) => Promise<void> | void;
   onPreviewDraft: (voucher: Voucher) => void;
 }
 
@@ -128,6 +129,7 @@ export function InvoiceComposer({
   lastCreatedProduct,
   onConsumeLastCreatedProduct,
   onSaveVoucher,
+  onUpdateProductHsn,
   onPreviewDraft,
 }: InvoiceComposerProps) {
   const isSale = mode === 'sale';
@@ -292,18 +294,16 @@ export function InvoiceComposer({
     return sorted.map((p) => ({
       id: p.id,
       label: p.name,
-      sublabel: [p.city, p.gstin || 'Unregistered', p.phone].filter(Boolean).join(' · '),
+      sublabel: [p.address, p.city, p.pincode, p.phone, p.gstin].filter(Boolean).join(' · '),
       meta: getStateName(p.stateCode).split(' (')[0],
       badge:
         p.role === 'supplier'
           ? 'Supplier'
           : p.role === 'both'
             ? 'Customer & Supplier'
-            : p.gstin
-              ? 'B2B'
-              : 'B2C',
+            : undefined,
       badgeTone: p.role === 'supplier' ? 'amber' : 'emerald',
-      keywords: `${p.gstin} ${p.phone} ${p.city} ${p.pan}`,
+      keywords: `${p.address} ${p.city} ${p.pincode} ${getStateName(p.stateCode)} ${p.phone} ${p.email} ${p.gstin} ${p.pan} ${p.notes}`,
       data: p,
     }));
   }, [parties, isSale]);
@@ -536,6 +536,16 @@ export function InvoiceComposer({
     });
   }
 
+  function findMatchedProduct(item: LineItemDraft): Product | null {
+    if (item.productId) {
+      const byId = products.find((p) => p.id === item.productId);
+      if (byId) return byId;
+    }
+    const lower = item.name.trim().toLowerCase();
+    if (!lower) return null;
+    return products.find((p) => p.name.trim().toLowerCase() === lower) ?? null;
+  }
+
   function removeLine(lineId: string) {
     setItems((prev) => (prev.length === 1 ? [emptyLine()] : prev.filter((r) => r.id !== lineId)));
   }
@@ -646,8 +656,8 @@ export function InvoiceComposer({
 
           <Combobox
             valueLabel={selectedParty ? selectedParty.name : ''}
-            placeholder={`Search ${isSale ? 'Sundry Debtors (Customer)' : 'Sundry Creditors (Supplier)'} by name, phone, or GSTIN…`}
-            searchPlaceholder="Type name, phone, city, or GSTIN…"
+            placeholder={`Search ${isSale ? 'customer' : 'supplier'} by name, address, phone, or area…`}
+            searchPlaceholder="Type name, address, phone, city, or GSTIN…"
             options={partyOptions}
             onSelect={(opt) => {
               setPartyId(opt.data.id);
@@ -666,16 +676,20 @@ export function InvoiceComposer({
                   {[selectedParty.address, selectedParty.city, selectedParty.pincode].filter(Boolean).join(', ') ||
                     'No address saved'}
                 </div>
-                <div className="text-xs text-slate-700 flex flex-wrap gap-x-3 gap-y-0.5 pt-0.5">
-                  <span>
-                    <strong>GSTIN:</strong> {selectedParty.gstin || 'Unregistered (B2C)'}
-                  </span>
-                  {selectedParty.phone && (
-                    <span>
-                      <strong>Ph:</strong> {selectedParty.phone}
-                    </span>
-                  )}
-                </div>
+                {(selectedParty.gstin || selectedParty.phone) && (
+                  <div className="text-xs text-slate-700 flex flex-wrap gap-x-3 gap-y-0.5 pt-0.5">
+                    {selectedParty.gstin && (
+                      <span>
+                        <strong>GSTIN:</strong> {selectedParty.gstin}
+                      </span>
+                    )}
+                    {selectedParty.phone && (
+                      <span>
+                        <strong>Ph:</strong> {selectedParty.phone}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
               <div className="flex flex-col items-end gap-1 shrink-0">
                 <Badge tone={totals.taxMode === 'intra' ? 'emerald' : 'blue'}>
@@ -915,6 +929,21 @@ export function InvoiceComposer({
                         placeholder="HSN"
                         className="w-full rounded-lg border border-slate-300 px-2 py-2 text-xs tabular-nums bg-white"
                       />
+                      {(() => {
+                        const matched = findMatchedProduct(item);
+                        const nextHsn = item.hsn.trim();
+                        if (!matched || !nextHsn || nextHsn === matched.hsn.trim()) return null;
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => void onUpdateProductHsn?.(matched, nextHsn)}
+                            title={`Save HSN ${nextHsn} onto "${matched.name}"${tallyConnected ? ' in Tally' : ''}`}
+                            className="mt-1 block text-left text-[10px] font-bold text-brand-700 hover:underline cursor-pointer leading-tight"
+                          >
+                            Update product
+                          </button>
+                        );
+                      })()}
                     </td>
                     <td className="py-3 px-2">
                       <input

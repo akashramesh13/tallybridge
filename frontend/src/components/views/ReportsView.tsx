@@ -8,6 +8,7 @@ import { Badge } from '../ui/Badge';
 interface ReportsViewProps {
   products: Product[];
   tallyConnected: boolean;
+  onUpdateProductHsn: (product: Product, hsn: string) => Promise<void> | void;
   onNotify: (tone: 'success' | 'error' | 'info', text: string) => void;
 }
 
@@ -16,11 +17,18 @@ function escapeCsvCell(value: string | number): string {
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-export function ReportsView({ products, tallyConnected, onNotify }: ReportsViewProps) {
+export function ReportsView({
+  products,
+  tallyConnected,
+  onUpdateProductHsn,
+  onNotify,
+}: ReportsViewProps) {
   const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [bills, setBills] = useState<TallyVoucherDTO[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadedMonth, setLoadedMonth] = useState<string | null>(null);
+  const [hsnDrafts, setHsnDrafts] = useState<Record<string, string>>({});
+  const [savingHsnId, setSavingHsnId] = useState<string | null>(null);
 
   async function loadMonth(targetMonth: string) {
     setLoading(true);
@@ -222,15 +230,66 @@ export function ReportsView({ products, tallyConnected, onNotify }: ReportsViewP
             </Badge>
           </div>
           <div className="p-4 max-h-[380px] overflow-y-auto space-y-2">
-            {missingHsnProducts.slice(0, 30).map((p) => (
-              <div
-                key={p.id}
-                className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
-              >
-                <span className="font-semibold text-slate-800 truncate">{p.name}</span>
-                <span className="text-amber-700 font-bold shrink-0">No HSN</span>
-              </div>
-            ))}
+            {missingHsnProducts.slice(0, 30).map((p) => {
+              const draft = hsnDrafts[p.id] ?? '';
+              const isSaving = savingHsnId === p.id;
+              return (
+                <div
+                  key={p.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
+                >
+                  <span className="font-semibold text-slate-800 truncate flex-1" title={p.name}>
+                    {p.name}
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={8}
+                      aria-label={`HSN code for ${p.name}`}
+                      value={draft}
+                      onChange={(e) =>
+                        setHsnDrafts((prev) => ({ ...prev, [p.id]: e.target.value }))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && draft.trim()) {
+                          e.preventDefault();
+                          setSavingHsnId(p.id);
+                          void Promise.resolve(onUpdateProductHsn(p, draft.trim())).finally(() => {
+                            setSavingHsnId(null);
+                            setHsnDrafts((prev) => {
+                              const next = { ...prev };
+                              delete next[p.id];
+                              return next;
+                            });
+                          });
+                        }
+                      }}
+                      placeholder="Add HSN"
+                      className="w-24 rounded border border-slate-300 bg-white px-2 py-1 text-xs tabular-nums"
+                    />
+                    <button
+                      type="button"
+                      disabled={!draft.trim() || isSaving}
+                      onClick={() => {
+                        setSavingHsnId(p.id);
+                        void Promise.resolve(onUpdateProductHsn(p, draft.trim())).finally(() => {
+                          setSavingHsnId(null);
+                          setHsnDrafts((prev) => {
+                            const next = { ...prev };
+                            delete next[p.id];
+                            return next;
+                          });
+                        });
+                      }}
+                      className="px-2.5 py-1 rounded bg-brand-600 hover:bg-brand-700 disabled:opacity-40 text-white font-bold text-[11px] cursor-pointer"
+                    >
+                      {isSaving ? '…' : 'Save'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
             {missingHsnProducts.length === 0 && (
               <p className="text-sm text-slate-500 py-6 text-center">
                 All products have HSN codes filled in.

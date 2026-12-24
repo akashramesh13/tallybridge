@@ -356,9 +356,9 @@ export function VouchersView({
                       <td className="py-3 px-3 text-slate-600 tabular-nums">{formatDateIN(v.date)}</td>
                       <td className="py-3 px-3">
                         <div className="font-semibold text-slate-900">{v.partySnapshot.name}</div>
-                        <div className="text-xs text-slate-500">
-                          {v.partySnapshot.gstin || 'Unregistered'}
-                        </div>
+                        {v.partySnapshot.gstin && (
+                          <div className="text-xs text-slate-500">{v.partySnapshot.gstin}</div>
+                        )}
                       </td>
                       <td className="py-3 px-3">
                         <Badge

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildAlterStockItemXml,
   buildCancelVoucherXml,
   buildCreateLedgerXml,
   buildCreateStockItemXml,
@@ -81,9 +82,75 @@ test('buildCreateStockItemXml splits GST rate equally into CGST and SGST', () =>
     openingRatePaise: 4200,
   });
   assert.ok(xml.includes('<HSNCODE>8544</HSNCODE>'));
+  assert.ok(xml.includes('<HSNDETAILS.LIST>'));
+  assert.ok(xml.includes('<HSN>8544</HSN>'));
+  assert.ok(xml.includes('<SRCOFHSNDETAILS>Specify Details Here</SRCOFHSNDETAILS>'));
   assert.ok(xml.includes('<GSTRATE>9.00</GSTRATE>'));
   assert.ok(xml.includes('<GSTRATE>18.00</GSTRATE>'));
   assert.ok(xml.includes('<OPENINGBALANCE>50 mtr</OPENINGBALANCE>'));
+});
+
+test('buildAlterStockItemXml supports safe HSN-only alter and full alter without wiping opening balance', () => {
+  const hsnOnlyXml = buildAlterStockItemXml({
+    companyName: 'Acme Traders',
+    targetName: 'Surgical Plate',
+    hsn: '90211000',
+    hsnOnly: true,
+  });
+  assert.ok(hsnOnlyXml.includes('<STOCKITEM NAME="Surgical Plate" ACTION="Alter">'));
+  assert.ok(hsnOnlyXml.includes('<HSNDETAILS.LIST>'));
+  assert.ok(hsnOnlyXml.includes('<HSNCODE>90211000</HSNCODE>'));
+  assert.ok(hsnOnlyXml.includes('<HSN>90211000</HSN>'));
+  assert.ok(!hsnOnlyXml.includes('<OPENINGBALANCE>'));
+  assert.ok(!hsnOnlyXml.includes('<GSTDETAILS.LIST>'));
+  assert.ok(!hsnOnlyXml.includes('<BASEUNITS>'));
+
+  const fullAlterXml = buildAlterStockItemXml({
+    companyName: 'Acme Traders',
+    targetName: 'Old Name',
+    name: 'New Name',
+    hsn: '9021',
+    group: 'Implants',
+    unit: 'Nos',
+    gstRate: 5,
+    hsnOnly: false,
+  });
+  assert.ok(fullAlterXml.includes('<STOCKITEM NAME="Old Name" ACTION="Alter">'));
+  assert.ok(fullAlterXml.includes('<NAME>New Name</NAME>'));
+  assert.ok(fullAlterXml.includes('<PARENT>Implants</PARENT>'));
+  assert.ok(fullAlterXml.includes('<GSTRATE>2.50</GSTRATE>'));
+  assert.ok(!fullAlterXml.includes('<OPENINGBALANCE>'));
+
+  assert.throws(() => buildAlterStockItemXml({ targetName: 'Item', hsn: '', hsnOnly: true }));
+});
+
+test('parseStockItemsXml reads HSN from latest HSNDETAILS.LIST and falls back to GSTDETAILS.LIST', () => {
+  const xml = `<ENVELOPE><BODY><DATA><COLLECTION>
+    <STOCKITEM>
+      <NAME>Plate A</NAME>
+      <BASEUNITS>Nos</BASEUNITS>
+      <HSNDETAILS.LIST>
+        <APPLICABLEFROM>20220401</APPLICABLEFROM>
+        <HSNCODE>90210000</HSNCODE>
+      </HSNDETAILS.LIST>
+      <HSNDETAILS.LIST>
+        <APPLICABLEFROM>20240401</APPLICABLEFROM>
+        <HSNCODE>90211000</HSNCODE>
+      </HSNDETAILS.LIST>
+      <CLOSINGBALANCE>10 Nos</CLOSINGBALANCE>
+    </STOCKITEM>
+    <STOCKITEM>
+      <NAME>Screw B</NAME>
+      <BASEUNITS>Nos</BASEUNITS>
+      <GSTDETAILS.LIST>
+        <APPLICABLEFROM>20230401</APPLICABLEFROM>
+        <HSNCODE>90219090</HSNCODE>
+      </GSTDETAILS.LIST>
+    </STOCKITEM>
+  </COLLECTION></DATA></BODY></ENVELOPE>`;
+  const items = parseStockItemsXml(xml);
+  assert.equal(items[0].hsn, '90211000');
+  assert.equal(items[1].hsn, '90219090');
 });
 
 test('buildCreateVoucherXml uses Invoice Voucher View, rate-wise GST ledgers, and exact signs for Sales', () => {

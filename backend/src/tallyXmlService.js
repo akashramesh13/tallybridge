@@ -36,6 +36,10 @@ const xmlParser = new XMLParser({
       'ALLINVENTORYENTRIES.LIST',
       'BASICORDERTERMS',
       'BASICBUYERADDRESS',
+      'HSNDETAILS.LIST',
+      'GSTDETAILS.LIST',
+      'STATEWISEDETAILS.LIST',
+      'RATEDETAILS.LIST',
       'LINEERROR',
       'STOCKGROUP',
       'UNIT',
@@ -511,6 +515,8 @@ export function buildGetStockItemsXml({ companyName = '' } = {}) {
             <NATIVEMETHOD>PARENT</NATIVEMETHOD>
             <NATIVEMETHOD>BASEUNITS</NATIVEMETHOD>
             <NATIVEMETHOD>HSNCODE</NATIVEMETHOD>
+            <NATIVEMETHOD>HSNDETAILS.LIST</NATIVEMETHOD>
+            <NATIVEMETHOD>GSTDETAILS.LIST</NATIVEMETHOD>
             <NATIVEMETHOD>GSTAPPLICABLE</NATIVEMETHOD>
             <NATIVEMETHOD>TAXABILITY</NATIVEMETHOD>
             <NATIVEMETHOD>CLOSINGBALANCE</NATIVEMETHOD>
@@ -525,6 +531,22 @@ export function buildGetStockItemsXml({ companyName = '' } = {}) {
 </ENVELOPE>`;
 }
 
+function pickLatestByApplicableFrom(list) {
+  const entries = toArray(list);
+  if (entries.length === 0) return null;
+  let best = entries[0];
+  let bestDate = textValue(best?.APPLICABLEFROM);
+  for (let i = 1; i < entries.length; i += 1) {
+    const candidate = entries[i];
+    const d = textValue(candidate?.APPLICABLEFROM);
+    if (d && d >= bestDate) {
+      best = candidate;
+      bestDate = d;
+    }
+  }
+  return best;
+}
+
 export function parseStockItemsXml(rawXml) {
   const parsed = parseXmlResponse(rawXml);
   const items = toArray(parsed?.ENVELOPE?.BODY?.DATA?.COLLECTION?.STOCKITEM);
@@ -535,15 +557,22 @@ export function parseStockItemsXml(rawXml) {
         parseTallyAmountToPaise(textValue(s?.CLOSINGRATE)) ||
         parseTallyAmountToPaise(textValue(s?.STANDARDPRICE)) ||
         parseTallyAmountToPaise(textValue(s?.OPENINGRATE));
+      const latestHsnDetail = pickLatestByApplicableFrom(s?.['HSNDETAILS.LIST']);
+      const latestGstDetail = pickLatestByApplicableFrom(s?.['GSTDETAILS.LIST']);
+      const hsn =
+        textValue(latestHsnDetail?.HSNCODE) ||
+        textValue(latestHsnDetail?.HSN) ||
+        textValue(latestGstDetail?.HSNCODE) ||
+        textValue(s?.HSNCODE);
       return {
         name: textValue(s?.NAME) || textValue(s?.['@_NAME']),
         group: textValue(s?.PARENT) || 'Primary',
         unit: textValue(s?.BASEUNITS) || closing.unit || 'Nos',
-        hsn: textValue(s?.HSNCODE),
+        hsn,
         stockQty: closing.qty,
         ratePaise,
         gstApplicable: textValue(s?.GSTAPPLICABLE),
-        taxability: textValue(s?.TAXABILITY),
+        taxability: textValue(latestGstDetail?.TAXABILITY) || textValue(s?.TAXABILITY),
       };
     })
     .filter((s) => Boolean(s.name));
@@ -887,6 +916,17 @@ export function buildCreateStockItemXml({
   const rateStr = paiseToTallyAmount(openingRatePaise);
   const valueStr = paiseToTallyAmount(Math.round(safeQty * Number(openingRatePaise)));
 
+  const cleanHsn = String(hsn ?? '').trim();
+  const hsnDetailsXml = cleanHsn
+    ? `
+            <HSNDETAILS.LIST>
+              <APPLICABLEFROM>20240401</APPLICABLEFROM>
+              <HSNCODE>${escapeXml(cleanHsn)}</HSNCODE>
+              <HSN>${escapeXml(cleanHsn)}</HSN>
+              <SRCOFHSNDETAILS>Specify Details Here</SRCOFHSNDETAILS>
+            </HSNDETAILS.LIST>`
+    : '';
+
   return `<ENVELOPE>
   <HEADER>
     <TALLYREQUEST>Import Data</TALLYREQUEST>
@@ -908,10 +948,10 @@ export function buildCreateStockItemXml({
             <PARENT>${escapeXml(group)}</PARENT>
             <BASEUNITS>${escapeXml(unit)}</BASEUNITS>
             <GSTAPPLICABLE>&#4; Applicable</GSTAPPLICABLE>
-            <GSTTYPEOFSUPPLY>Goods</GSTTYPEOFSUPPLY>
+            <GSTTYPEOFSUPPLY>Goods</GSTTYPEOFSUPPLY>${hsnDetailsXml}
             <GSTDETAILS.LIST>
               <APPLICABLEFROM>20240401</APPLICABLEFROM>
-              <HSNCODE>${escapeXml(hsn)}</HSNCODE>
+              <HSNCODE>${escapeXml(cleanHsn)}</HSNCODE>
               <TAXABILITY>${escapeXml(taxability)}</TAXABILITY>
               <STATEWISEDETAILS.LIST>
                 <STATENAME>&#4; Any</STATENAME>
@@ -939,6 +979,129 @@ export function buildCreateStockItemXml({
             <OPENINGVALUE>-${valueStr}</OPENINGVALUE>`
                 : ''
             }
+          </STOCKITEM>
+        </TALLYMESSAGE>
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>`;
+}
+
+/** 6b. Safely alter an existing Stock Item in Tally (never touches opening balance). */
+export function buildAlterStockItemXml({
+  companyName = '',
+  targetName,
+  name,
+  hsn = '',
+  hsnOnly = false,
+  group = '',
+  unit = '',
+  gstRate = null,
+  taxability = 'Taxable',
+  applicableFrom = '20240401',
+}) {
+  const existingName = String(targetName || name || '').trim();
+  const nextName = String(name || targetName || '').trim();
+  if (!existingName) {
+    throw new Error('Stock item name is required to alter an existing product.');
+  }
+
+  const cleanHsn = String(hsn ?? '').trim();
+  const appDate = /^\d{8}$/.test(String(applicableFrom)) ? String(applicableFrom) : toTallyDate(applicableFrom);
+
+  const hsnDetailsXml = cleanHsn
+    ? `
+            <HSNDETAILS.LIST>
+              <APPLICABLEFROM>${appDate}</APPLICABLEFROM>
+              <HSNCODE>${escapeXml(cleanHsn)}</HSNCODE>
+              <HSN>${escapeXml(cleanHsn)}</HSN>
+              <SRCOFHSNDETAILS>Specify Details Here</SRCOFHSNDETAILS>
+            </HSNDETAILS.LIST>`
+    : '';
+
+  if (hsnOnly) {
+    if (!cleanHsn) {
+      throw new Error('HSN code is required for an HSN-only update.');
+    }
+    return `<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Import Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>All Masters</REPORTNAME>
+        <STATICVARIABLES>
+          ${companyHeader(companyName)}
+        </STATICVARIABLES>
+      </REQUESTDESC>
+      <REQUESTDATA>
+        <TALLYMESSAGE xmlns:UDF="TallyUDF">
+          <STOCKITEM NAME="${escapeXml(existingName)}" ACTION="Alter">
+            <NAME>${escapeXml(existingName)}</NAME>${hsnDetailsXml}
+          </STOCKITEM>
+        </TALLYMESSAGE>
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>`;
+  }
+
+  const hasRate = gstRate !== null && gstRate !== undefined && Number.isFinite(Number(gstRate));
+  const halfRate = hasRate ? (Number(gstRate) / 2).toFixed(2) : '';
+  const fullRate = hasRate ? Number(gstRate).toFixed(2) : '';
+  const gstDetailsXml =
+    cleanHsn || hasRate
+      ? `
+            <GSTDETAILS.LIST>
+              <APPLICABLEFROM>${appDate}</APPLICABLEFROM>
+              ${cleanHsn ? `<HSNCODE>${escapeXml(cleanHsn)}</HSNCODE>` : ''}
+              <TAXABILITY>${escapeXml(taxability || 'Taxable')}</TAXABILITY>${
+                hasRate
+                  ? `
+              <STATEWISEDETAILS.LIST>
+                <STATENAME>&#4; Any</STATENAME>
+                <RATEDETAILS.LIST>
+                  <GSTRATEDUTYHEAD>Central Tax</GSTRATEDUTYHEAD>
+                  <GSTRATEVALUATIONTYPE>Based on Value</GSTRATEVALUATIONTYPE>
+                  <GSTRATE>${halfRate}</GSTRATE>
+                </RATEDETAILS.LIST>
+                <RATEDETAILS.LIST>
+                  <GSTRATEDUTYHEAD>State Tax</GSTRATEDUTYHEAD>
+                  <GSTRATEVALUATIONTYPE>Based on Value</GSTRATEVALUATIONTYPE>
+                  <GSTRATE>${halfRate}</GSTRATE>
+                </RATEDETAILS.LIST>
+                <RATEDETAILS.LIST>
+                  <GSTRATEDUTYHEAD>Integrated Tax</GSTRATEDUTYHEAD>
+                  <GSTRATEVALUATIONTYPE>Based on Value</GSTRATEVALUATIONTYPE>
+                  <GSTRATE>${fullRate}</GSTRATE>
+                </RATEDETAILS.LIST>
+              </STATEWISEDETAILS.LIST>`
+                  : ''
+              }
+            </GSTDETAILS.LIST>`
+      : '';
+
+  return `<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Import Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>All Masters</REPORTNAME>
+        <STATICVARIABLES>
+          ${companyHeader(companyName)}
+        </STATICVARIABLES>
+      </REQUESTDESC>
+      <REQUESTDATA>
+        <TALLYMESSAGE xmlns:UDF="TallyUDF">
+          <STOCKITEM NAME="${escapeXml(existingName)}" ACTION="Alter">
+            <NAME.LIST>
+              <NAME>${escapeXml(nextName)}</NAME>
+            </NAME.LIST>
+            ${group ? `<PARENT>${escapeXml(group)}</PARENT>` : ''}
+            ${unit ? `<BASEUNITS>${escapeXml(unit)}</BASEUNITS>` : ''}${hsnDetailsXml}${gstDetailsXml}
           </STOCKITEM>
         </TALLYMESSAGE>
       </REQUESTDATA>

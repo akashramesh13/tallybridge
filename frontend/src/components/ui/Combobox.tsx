@@ -59,14 +59,13 @@ export function Combobox<T>({
   const triggerId = useId();
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return options.slice(0, 60);
+    const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return options.slice(0, 60);
     return options
-      .filter((opt) =>
-        `${opt.label} ${opt.sublabel ?? ''} ${opt.meta ?? ''} ${opt.keywords ?? ''}`
-          .toLowerCase()
-          .includes(q),
-      )
+      .filter((opt) => {
+        const haystack = `${opt.label} ${opt.sublabel ?? ''} ${opt.meta ?? ''} ${opt.keywords ?? ''}`.toLowerCase();
+        return tokens.every((tok) => haystack.includes(tok));
+      })
       .slice(0, 60);
   }, [options, query]);
 
