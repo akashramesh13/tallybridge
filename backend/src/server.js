@@ -6,6 +6,7 @@ import cors from 'cors';
 import { config } from './config.js';
 import { createLocalStore } from './localStore.js';
 import {
+  buildCancelVoucherXml,
   buildCreateLedgerXml,
   buildCreateStockItemXml,
   buildCreateVoucherXml,
@@ -509,6 +510,47 @@ app.get('/api/tax-ledgers', async (req, res) => {
       salesAccounts: cached.filter((l) => /sales/i.test(l.parent)).map((l) => l.name),
       purchaseAccounts: cached.filter((l) => /purchase/i.test(l.parent)).map((l) => l.name),
     });
+  }
+});
+
+/* ---------- 5d. Safely Cancel a Voucher in Tally (keeps audit trail) ---------- */
+
+app.post('/api/vouchers/cancel', async (req, res) => {
+  const opts = getTallyOptions(req);
+  const body = req.body || {};
+
+  let xml;
+  try {
+    xml = buildCancelVoucherXml({
+      companyName: opts.companyName,
+      type: body.type === 'purchase' ? 'purchase' : 'sale',
+      date: body.date,
+      masterId: body.masterId,
+      guid: body.guid,
+      remoteId: body.remoteId,
+      voucherNumber: body.voucherNumber,
+    });
+  } catch (err) {
+    sendError(res, 400, err instanceof Error ? err.message : 'Invalid cancel request.');
+    return;
+  }
+
+  try {
+    const rawXml = await postToTally(xml, opts);
+    const result = parseTallyWriteResult(rawXml);
+    const cancelledOk =
+      (result.altered > 0 || result.deleted > 0 || /cancelled/i.test(rawXml)) &&
+      result.errors === 0 &&
+      result.lineErrors.length === 0;
+    if (!cancelledOk && !result.success) {
+      sendError(res, 422, result.message, { tallyResult: result });
+      return;
+    }
+    // Invalidate voucher cache so history refreshes cleanly
+    lastVoucherFetchAt = 0;
+    res.json({ ok: true, cancelled: true, tallyResult: result });
+  } catch (err) {
+    sendError(res, 503, err instanceof Error ? err.message : 'Could not reach Tally to cancel voucher.');
   }
 });
 

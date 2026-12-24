@@ -249,5 +249,6 @@ export type AppView =
   | 'vouchers'
   | 'parties'
   | 'products'
+  | 'reports'
   | 'backups'
   | 'settings';

@@ -24,6 +24,7 @@ interface VouchersViewProps {
   onRefreshTallyVouchers: (daysBack: number) => void;
   onPreviewTallyVoucher: (v: TallyVoucherDTO) => void;
   onEditTallyVoucher: (v: TallyVoucherDTO) => void;
+  onCancelTallyVoucher: (v: TallyVoucherDTO) => void;
   onDuplicateTallyVoucher: (v: TallyVoucherDTO) => void;
   onOpenPreview: (voucher: Voucher) => void;
   onEditLocalVoucher: (voucher: Voucher) => void;
@@ -41,6 +42,7 @@ export function VouchersView({
   onRefreshTallyVouchers,
   onPreviewTallyVoucher,
   onEditTallyVoucher,
+  onCancelTallyVoucher,
   onDuplicateTallyVoucher,
   onOpenPreview,
   onEditLocalVoucher,
@@ -292,6 +294,16 @@ export function VouchersView({
                             className="p-2 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-50"
                           >
                             <Copy className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => onCancelTallyVoucher(v)}
+                            title="Cancel this bill in Tally"
+                            aria-label={`Cancel ${v.voucherNumber} in Tally`}
+                            className="p-2 rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600 cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="w-4 h-4" />
                           </button>
                         </div>
                       </td>

@@ -418,12 +418,12 @@ export async function generateVoucherPdfDoc(
     return doc;
   }
 
-  // MODERN TEMPLATE (clean emerald-accented layout)
+  // MODERN TEMPLATE (clean royal-blue accented layout)
   const pageW = 210;
   const margin = 12;
   const contentW = pageW - margin * 2;
   let y = 14;
-  const brand: [number, number, number] = [15, 107, 78];
+  const brand: [number, number, number] = [29, 78, 216];
   const ink: [number, number, number] = [17, 24, 39];
   const muted: [number, number, number] = [100, 116, 139];
 

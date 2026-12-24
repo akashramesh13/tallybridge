@@ -3,15 +3,15 @@
 @theme {
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-display: "Plus Jakarta Sans", "Inter", ui-sans-serif, system-ui, sans-serif;
-  --color-brand-50: #eef8f4;
-  --color-brand-100: #d5efe5;
-  --color-brand-200: #addfcd;
-  --color-brand-500: #168763;
-  --color-brand-600: #0f6b4e;
-  --color-brand-700: #0c553f;
-  --color-brand-800: #0a4433;
-  --color-canvas: #f5f6f4;
-  --color-ink: #111827;
+  --color-brand-50: #eff6ff;
+  --color-brand-100: #dbeafe;
+  --color-brand-200: #bfdbfe;
+  --color-brand-500: #2563eb;
+  --color-brand-600: #1d4ed8;
+  --color-brand-700: #1e40af;
+  --color-brand-800: #1e3a8a;
+  --color-canvas: #f4f7fb;
+  --color-ink: #0f172a;
 }
 
 :root {
@@ -44,7 +44,7 @@ body {
 
 /* High-contrast accessible focus ring */
 :where(a, button, input, select, textarea, [tabindex="0"]):focus-visible {
-  outline: 2.5px solid #0f6b4e;
+  outline: 2.5px solid #1d4ed8;
   outline-offset: 2px;
 }
 

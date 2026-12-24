@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildCancelVoucherXml,
   buildCreateLedgerXml,
   buildCreateStockItemXml,
   buildCreateVoucherXml,
@@ -207,6 +208,21 @@ test('buildCreateVoucherXml uses TAGNAME="Master ID" on Alter and refuses Alter 
   assert.ok(xml.includes('TAGNAME="Master ID" TAGVALUE="3677"'));
   assert.ok(xml.includes('<GUID>abc-guid-123</GUID>'));
   assert.ok(xml.includes('<MASTERID>3677</MASTERID>'));
+});
+
+test('buildCancelVoucherXml requires Master ID / GUID and uses ACTION="Cancel"', () => {
+  assert.throws(() => buildCancelVoucherXml({ type: 'sale', date: '2026-12-24' }));
+  const xml = buildCancelVoucherXml({
+    companyName: 'Acme Traders',
+    type: 'sale',
+    date: '2026-12-24',
+    masterId: '3678',
+    guid: 'guid-xyz',
+    voucherNumber: 'INV/0259/26-27',
+  });
+  assert.ok(xml.includes('ACTION="Cancel"'));
+  assert.ok(xml.includes('TAGNAME="Master ID" TAGVALUE="3678"'));
+  assert.ok(xml.includes('<GUID>guid-xyz</GUID>'));
 });
 
 test('computeNextVoucherNumber increments INV/0257/26-27 to INV/0258/26-27', () => {

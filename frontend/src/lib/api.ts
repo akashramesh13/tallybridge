@@ -303,6 +303,23 @@ export const tallyApi = {
       body: JSON.stringify({ voucher, queueIfOffline, action }),
     }),
 
+  cancelVoucher: (payload: {
+    type: 'sale' | 'purchase';
+    date: string;
+    masterId?: string;
+    guid?: string;
+    remoteId?: string;
+    voucherNumber?: string;
+  }) =>
+    apiRequest<{ ok: boolean; cancelled: boolean; tallyResult: WriteApiResponse['tallyResult'] }>(
+      '/api/vouchers/cancel',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15000),
+      },
+    ),
+
   downloadTallyXmlBackup: async (fromDate?: string) => {
     const response = await fetch('/api/backups/tally-export', {
       method: 'POST',

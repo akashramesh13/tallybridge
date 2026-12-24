@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  BarChart3,
   CloudUpload,
   FilePlus2,
   LayoutDashboard,
@@ -51,6 +52,7 @@ import { BackupsView } from './components/views/BackupsView';
 import { DashboardView } from './components/views/DashboardView';
 import { PartiesView } from './components/views/PartiesView';
 import { ProductsView } from './components/views/ProductsView';
+import { ReportsView } from './components/views/ReportsView';
 import { SettingsView } from './components/views/SettingsView';
 import { VouchersView } from './components/views/VouchersView';
 
@@ -61,6 +63,7 @@ const NAV_ITEMS: Array<{ id: AppView; label: string; icon: typeof LayoutDashboar
   { id: 'vouchers', label: 'Bills & History', icon: ReceiptText },
   { id: 'parties', label: 'Customers / Suppliers', icon: Users },
   { id: 'products', label: 'Products / Stock', icon: Package },
+  { id: 'reports', label: 'GST / CA Report', icon: BarChart3 },
   { id: 'backups', label: 'Backups', icon: CloudUpload },
   { id: 'settings', label: 'Settings & Tally', icon: Settings },
 ];
@@ -633,6 +636,43 @@ export default function App() {
     }
   }
 
+  async function handleRequestCancelTallyVoucher(row: TallyVoucherDTO) {
+    const key = `${row.date}|${row.voucherNumber}`;
+    setLoadingDetailKey(key);
+    try {
+      const res = await tallyApi.getVoucherDetail(row.voucherNumber, row.date);
+      const { masterId, guid, remoteId } = res.detail;
+      setConfirmState({
+        open: true,
+        title: `Cancel ${row.voucherNumber} in Tally?`,
+        description: `This marks "${row.voucherNumber}" (${row.partyName}) as Cancelled inside TallyPrime (audit trail is preserved, amount becomes ₹0).`,
+        onConfirm: () => {
+          setConfirmState((c) => ({ ...c, open: false }));
+          void (async () => {
+            try {
+              await tallyApi.cancelVoucher({
+                type: row.type,
+                date: row.date,
+                masterId,
+                guid,
+                remoteId,
+                voucherNumber: row.voucherNumber,
+              });
+              notify('success', `Cancelled ${row.voucherNumber} in TallyPrime.`);
+              void handleRefreshTallyVouchers(30);
+            } catch (err) {
+              notify('error', err instanceof Error ? err.message : 'Could not cancel voucher in Tally.');
+            }
+          })();
+        },
+      });
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Could not fetch voucher ID from Tally.');
+    } finally {
+      setLoadingDetailKey(null);
+    }
+  }
+
   async function handlePullLedgersFromTally() {
     setSyncingFromTally(true);
     try {
@@ -1055,8 +1095,24 @@ export default function App() {
           })}
         </nav>
 
-        {/* Connection Pill */}
+        {/* Quick Text-Size + Connection Pill */}
         <div className="p-4 border-t border-slate-100 space-y-2">
+          <button
+            type="button"
+            onClick={() =>
+              setAppState((prev) => ({
+                ...prev,
+                business: { ...prev.business, largeText: !prev.business.largeText },
+              }))
+            }
+            className="w-full rounded-xl border border-slate-200 bg-white hover:bg-brand-50 hover:border-brand-200 px-3 py-2 flex items-center justify-between text-xs font-semibold text-slate-700 cursor-pointer transition-colors"
+          >
+            <span>Text Size</span>
+            <span className="px-2 py-0.5 rounded bg-brand-50 text-brand-700 font-bold">
+              {appState.business.largeText ? 'Large (A+)' : 'Normal (A)'}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
@@ -1191,6 +1247,7 @@ export default function App() {
               onRefreshTallyVouchers={(days) => void handleRefreshTallyVouchers(days)}
               onPreviewTallyVoucher={(row) => void loadTallyDetailAndRun(row, 'preview')}
               onEditTallyVoucher={(row) => void loadTallyDetailAndRun(row, 'edit')}
+              onCancelTallyVoucher={(row) => void handleRequestCancelTallyVoucher(row)}
               onDuplicateTallyVoucher={(row) => void loadTallyDetailAndRun(row, 'duplicate')}
               onOpenPreview={setPreviewVoucher}
               onEditLocalVoucher={(v) => {
@@ -1298,6 +1355,14 @@ export default function App() {
                   },
                 })
               }
+            />
+          )}
+
+          {activeView === 'reports' && (
+            <ReportsView
+              products={appState.products}
+              tallyConnected={tallyConnected}
+              onNotify={notify}
             />
           )}
 

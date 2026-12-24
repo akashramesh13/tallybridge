@@ -126,8 +126,14 @@ function companyHeader(companyName) {
 
 /**
  * Send raw XML payload to TallyPrime / Tally.ERP 9 HTTP Gateway using Node's native HTTP client.
+ * Serialized through a single-flight FIFO queue because TallyPrime Silver is single-threaded
+ * and resets concurrent or rapid back-to-back sockets with ECONNRESET.
  */
-export function postToTally(xmlPayload, { tallyUrl, timeoutMs = 10000 }) {
+let tallyQueueChain = Promise.resolve();
+let lastTallyCallEndedAt = 0;
+const MIN_TALLY_GAP_MS = 90;
+
+function rawPostToTally(xmlPayload, { tallyUrl, timeoutMs = 15000 }) {
   return new Promise((resolve, reject) => {
     let parsedUrl;
     try {
@@ -183,6 +189,33 @@ export function postToTally(xmlPayload, { tallyUrl, timeoutMs = 10000 }) {
     req.write(bodyBuffer);
     req.end();
   });
+}
+
+export function postToTally(xmlPayload, options) {
+  const isRead = /<TALLYREQUEST>\s*Export/i.test(xmlPayload);
+  const run = async () => {
+    const gap = Date.now() - lastTallyCallEndedAt;
+    if (gap < MIN_TALLY_GAP_MS) {
+      await new Promise((r) => setTimeout(r, MIN_TALLY_GAP_MS - gap));
+    }
+    try {
+      return await rawPostToTally(xmlPayload, options);
+    } catch (err) {
+      // Retry READ (Export) calls once on transient ECONNRESET — NEVER retry non-idempotent writes
+      const causeCode = err?.cause?.code || '';
+      if (isRead && (causeCode === 'ECONNRESET' || causeCode === 'EPIPE')) {
+        await new Promise((r) => setTimeout(r, 250));
+        return await rawPostToTally(xmlPayload, options);
+      }
+      throw err;
+    } finally {
+      lastTallyCallEndedAt = Date.now();
+    }
+  };
+
+  const next = tallyQueueChain.then(run, run);
+  tallyQueueChain = next.catch(() => undefined);
+  return next;
 }
 
 /** Parse raw Tally XML string into JS object using fast-xml-parser. */
@@ -921,6 +954,57 @@ function pickRateLedger(mapObj, rate, fallback) {
     return mapObj[key];
   }
   return fallback;
+}
+
+/** 8. Safely cancel a voucher in Tally by Master ID / GUID (keeps audit trail, marks amount ₹0). */
+export function buildCancelVoucherXml({
+  companyName = '',
+  type = 'sale',
+  date,
+  masterId = '',
+  guid = '',
+  remoteId = '',
+  voucherNumber = '',
+}) {
+  const mId = String(masterId || '').trim();
+  const gId = String(guid || '').trim();
+  const rId = String(remoteId || '').trim();
+  if (!mId && !gId && !rId) {
+    throw new Error('Cannot cancel voucher without its Tally Master ID / GUID.');
+  }
+  const vchTypeName = type === 'purchase' ? 'Purchase' : 'Sales';
+  const tallyDate = toTallyDate(date);
+
+  return `<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Import Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <IMPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>Vouchers</REPORTNAME>
+        <STATICVARIABLES>
+          ${companyHeader(companyName)}
+        </STATICVARIABLES>
+      </REQUESTDESC>
+      <REQUESTDATA>
+        <TALLYMESSAGE xmlns:UDF="TallyUDF">
+          <VOUCHER${rId ? ` REMOTEID="${escapeXml(rId)}"` : ''} VCHTYPE="${vchTypeName}" ACTION="Cancel"${
+            mId
+              ? ` TAGNAME="Master ID" TAGVALUE="${escapeXml(mId)}"`
+              : ` TAGNAME="GUID" TAGVALUE="${escapeXml(gId)}"`
+          }>
+            ${gId ? `<GUID>${escapeXml(gId)}</GUID>` : ''}
+            ${mId ? `<MASTERID>${escapeXml(mId)}</MASTERID>` : ''}
+            <DATE>${tallyDate}</DATE>
+            <VOUCHERTYPENAME>${vchTypeName}</VOUCHERTYPENAME>
+            ${voucherNumber ? `<VOUCHERNUMBER>${escapeXml(voucherNumber)}</VOUCHERNUMBER>` : ''}
+          </VOUCHER>
+        </TALLYMESSAGE>
+      </REQUESTDATA>
+    </IMPORTDATA>
+  </BODY>
+</ENVELOPE>`;
 }
 
 /**
