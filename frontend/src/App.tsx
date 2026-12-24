@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CloudUpload,
   FilePlus2,
@@ -16,6 +16,7 @@ import {
   type BackendSettings,
   type CloudProviderStatus,
   type SyncQueueItem,
+  type TallyCompanyInfo,
 } from './lib/api';
 import { createId, todayISO } from './lib/format';
 import { clearAppState, loadAppState, saveAppState } from './lib/storage';
@@ -75,7 +76,9 @@ export default function App() {
   const [tallyConnected, setTallyConnected] = useState(false);
   const [backendReachable, setBackendReachable] = useState(true);
   const [activeCompanyName, setActiveCompanyName] = useState<string | null>(null);
+  const [companies, setCompanies] = useState<TallyCompanyInfo[]>([]);
   const [backendSettings, setBackendSettings] = useState<BackendSettings | null>(null);
+  const autoSyncedRef = useRef(false);
   const [cloudProviders, setCloudProviders] = useState<CloudProviderStatus | null>(null);
   const [syncQueue, setSyncQueue] = useState<SyncQueueItem[]>([]);
   const [checkingStatus, setCheckingStatus] = useState(false);
@@ -133,6 +136,97 @@ export default function App() {
     document.documentElement.dataset.largeText = appState.business.largeText ? 'true' : 'false';
   }, [appState.business.largeText]);
 
+  const syncMastersFromTally = useCallback(async () => {
+    try {
+      const [ledgersRes, stockRes, vchRes] = await Promise.all([
+        tallyApi.getLedgers(),
+        tallyApi.getStockItems(),
+        tallyApi.getVouchers(),
+      ]);
+
+      setAppState((prev) => {
+        const partyByName = new Map(prev.parties.map((p) => [p.name.toLowerCase(), p]));
+        for (const l of ledgersRes.ledgers) {
+          if (l.role !== 'customer' && l.role !== 'supplier') continue;
+          const existing = partyByName.get(l.name.toLowerCase());
+          const stateCode =
+            l.gstin.length >= 2 && getStateByCode(l.gstin.slice(0, 2))
+              ? l.gstin.slice(0, 2)
+              : l.stateName.toLowerCase().includes('tamil')
+                ? '33'
+                : prev.business.stateCode;
+          partyByName.set(l.name.toLowerCase(), {
+            id: existing?.id ?? createId('pty'),
+            name: l.name,
+            role: l.role,
+            gstin: l.gstin,
+            pan: l.pan,
+            phone: l.phone,
+            email: l.email,
+            address: l.address,
+            city: existing?.city ?? '',
+            pincode: l.pincode,
+            stateCode,
+            openingBalancePaise: l.closingBalancePaise,
+            notes: existing?.notes ?? '',
+            source: 'tally',
+            createdAt: existing?.createdAt ?? new Date().toISOString(),
+          });
+        }
+
+        const prodByName = new Map(prev.products.map((p) => [p.name.toLowerCase(), p]));
+        for (const item of stockRes.stockItems) {
+          const existing = prodByName.get(item.name.toLowerCase());
+          prodByName.set(item.name.toLowerCase(), {
+            id: existing?.id ?? createId('prd'),
+            name: item.name,
+            sku: existing?.sku ?? '',
+            group: item.group || 'Primary',
+            hsn: item.hsn || existing?.hsn || '',
+            unit: mapTallyUnit(item.unit),
+            salePricePaise: existing?.salePricePaise || item.ratePaise,
+            purchasePricePaise: item.ratePaise || existing?.purchasePricePaise || 0,
+            gstRate: existing?.gstRate ?? 5,
+            taxTreatment: existing?.taxTreatment ?? 'taxable',
+            stockQty: item.stockQty,
+            lowStockAlert: existing?.lowStockAlert ?? 5,
+            isService: false,
+            description: existing?.description ?? '',
+            source: 'tally',
+            createdAt: existing?.createdAt ?? new Date().toISOString(),
+          });
+        }
+
+        const nextSale = vchRes.nextSale;
+        return {
+          ...prev,
+          parties: Array.from(partyByName.values()),
+          products: Array.from(prodByName.values()),
+          business: {
+            ...prev.business,
+            ...(nextSale && nextSale.nextSeq > 1
+              ? {
+                  invoicePrefix: nextSale.prefix,
+                  invoiceSuffix: nextSale.suffix,
+                  nextInvoiceSeq: nextSale.nextSeq,
+                }
+              : {}),
+          },
+        };
+      });
+
+      const partyCount = ledgersRes.ledgers.filter(
+        (l) => l.role === 'customer' || l.role === 'supplier',
+      ).length;
+      notify(
+        'success',
+        `Synced ${partyCount} parties, ${stockRes.stockItems.length} stock items · Next invoice: ${vchRes.nextSale.nextNumber}`,
+      );
+    } catch {
+      // Non-fatal: manual Pull buttons remain available.
+    }
+  }, [notify]);
+
   const refreshBackendStatus = useCallback(async (silent = true) => {
     if (!silent) setCheckingStatus(true);
     try {
@@ -142,10 +236,16 @@ export default function App() {
       ]);
       setBackendReachable(true);
       setTallyConnected(statusRes.connected);
+      setCompanies(statusRes.companies);
       setActiveCompanyName(statusRes.activeCompany?.name ?? null);
       setBackendSettings(statusRes.settings);
       setCloudProviders(statusRes.cloudProviders);
       setSyncQueue(queueRes.queue);
+
+      if (statusRes.connected && !autoSyncedRef.current) {
+        autoSyncedRef.current = true;
+        void syncMastersFromTally();
+      }
       if (!silent) {
         notify(
           statusRes.connected ? 'success' : 'info',
@@ -163,7 +263,7 @@ export default function App() {
     } finally {
       if (!silent) setCheckingStatus(false);
     }
-  }, [notify]);
+  }, [notify, syncMastersFromTally]);
 
   useEffect(() => {
     void refreshBackendStatus(true);
@@ -827,6 +927,7 @@ export default function App() {
             <SettingsView
               business={appState.business}
               backendSettings={backendSettings}
+              companies={companies}
               tallyConnected={tallyConnected}
               syncQueue={syncQueue}
               retryingSync={retryingSync}
@@ -836,8 +937,15 @@ export default function App() {
               }}
               onSaveBackendSettings={async (next) => {
                 try {
-                  const res = await tallyApi.saveSettings(next);
+                  const merged: Partial<BackendSettings> = {
+                    ...next,
+                    ...(next.ledgerNames && backendSettings?.ledgerNames
+                      ? { ledgerNames: { ...backendSettings.ledgerNames, ...next.ledgerNames } }
+                      : {}),
+                  };
+                  const res = await tallyApi.saveSettings(merged);
                   setBackendSettings(res.settings);
+                  autoSyncedRef.current = false;
                   void refreshBackendStatus(false);
                 } catch (err) {
                   notify('error', err instanceof Error ? err.message : 'Could not update Tally settings.');
@@ -856,13 +964,15 @@ export default function App() {
               onResetDemoData={() =>
                 setConfirmState({
                   open: true,
-                  title: 'Reset sample data?',
+                  title: 'Reset local cache & re-sync?',
                   description:
-                    'This resets your local browser cache back to the default demo customers, products, and sample invoices.',
+                    'This clears local browser entries back to your .env defaults and re-fetches fresh masters from TallyPrime.',
                   onConfirm: () => {
                     setAppState(clearAppState());
+                    autoSyncedRef.current = false;
                     setConfirmState((c) => ({ ...c, open: false }));
-                    notify('info', 'Sample data restored.');
+                    notify('info', 'Local cache cleared. Re-syncing from Tally…');
+                    void refreshBackendStatus(true);
                   },
                 })
               }

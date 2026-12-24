@@ -243,9 +243,29 @@ export function InvoicePrintSheet({
           <div className="text-slate-600">
             Tax: {voucher.totals.taxMode === 'intra' ? 'CGST + SGST' : 'IGST'}
           </div>
+          {voucher.dcNo && (
+            <div className="text-slate-600">
+              <strong>DC No:</strong> {voucher.dcNo}
+            </div>
+          )}
+          {voucher.poNumber && (
+            <div className="text-slate-600">
+              <strong>PO No:</strong> {voucher.poNumber}
+            </div>
+          )}
           <div className="text-slate-600">
             Reverse Charge: {voucher.reverseCharge ? 'Yes' : 'No'}
           </div>
+          {voucher.patientDetails && (
+            <div className="pt-1.5 mt-1.5 border-t border-slate-200">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                Patient Details
+              </div>
+              <div className="text-[11px] font-semibold text-slate-900 whitespace-pre-line mt-0.5">
+                {voucher.patientDetails}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -310,11 +330,12 @@ export function InvoicePrintSheet({
       <div className="grid grid-cols-1 sm:grid-cols-5 gap-4 mt-4">
         <div className="sm:col-span-3 space-y-3">
           <div className="rounded-lg bg-slate-50 border border-slate-200 p-3">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-              Total Amount in Words
+            <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              <span>Amount Chargeable (in words)</span>
+              <span>E. &amp; O.E</span>
             </div>
             <p className="text-xs font-bold text-slate-900 mt-1">
-              {amountInWordsINR(voucher.totals.grandTotalPaise)}
+              INR {amountInWordsINR(voucher.totals.grandTotalPaise).replace(/^Rupees\s+/, '')}
             </p>
           </div>
           {voucher.notes && (
@@ -435,6 +456,14 @@ export function InvoicePrintSheet({
               ))}
             </tbody>
           </table>
+          {voucher.totals.hsnSummary.length > 0 && (
+            <p className="text-[11px] text-slate-700 mt-2">
+              <span className="text-slate-500">Tax Amount (in words): </span>
+              <strong className="text-slate-900">
+                INR {amountInWordsINR(voucher.totals.taxTotalPaise).replace(/^Rupees\s+/, '')}
+              </strong>
+            </p>
+          )}
         </div>
       )}
 
@@ -444,20 +473,27 @@ export function InvoicePrintSheet({
           {isSale && business.showBankDetails && business.accountNumber && (
             <>
               <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                Bank Details
+                Company&apos;s Bank Details
               </div>
-              <div className="font-semibold text-slate-900">
-                {business.bankName} {business.bankBranch ? `(${business.bankBranch})` : ''}
+              <div>
+                A/c Holder&apos;s Name: <strong className="text-slate-900">{business.bankAccountHolder || business.name}</strong>
               </div>
-              <div className="tabular-nums">A/C: {business.accountNumber}</div>
-              <div className="tabular-nums">IFSC: {business.ifsc}</div>
+              <div>
+                Bank Name: <strong className="text-slate-900">{business.bankName}</strong>
+              </div>
+              <div className="tabular-nums">
+                A/c No.: <strong className="text-slate-900">{business.accountNumber}</strong>
+              </div>
+              <div className="tabular-nums">
+                Branch &amp; IFS Code: <strong className="text-slate-900">{business.bankBranch} &amp; {business.ifsc}</strong>
+              </div>
               {business.upiId && <div className="font-medium text-brand-700">UPI: {business.upiId}</div>}
             </>
           )}
         </div>
 
         <div className="flex flex-col items-center justify-center">
-          {qrDataUrl && (
+          {qrDataUrl ? (
             <>
               <img
                 src={qrDataUrl}
@@ -468,11 +504,18 @@ export function InvoicePrintSheet({
                 Scan to pay {formatINR(balancePaise > 0 ? balancePaise : voucher.totals.grandTotalPaise)}
               </span>
             </>
+          ) : (
+            <div className="w-full border border-slate-300 rounded-lg p-3 text-center flex flex-col justify-between min-h-[104px]">
+              <div className="text-[10px] font-semibold text-slate-600">
+                Customer&apos;s Seal and Signature
+              </div>
+              <div className="h-8" />
+            </div>
           )}
         </div>
 
         <div className="border border-slate-300 rounded-lg p-3 text-center flex flex-col justify-between min-h-[104px]">
-          <div className="text-[11px] font-bold text-slate-800">For {business.name}</div>
+          <div className="text-[11px] font-bold text-slate-800">for {business.name}</div>
           <div className="text-[10px] text-slate-500 pt-8 border-t border-dashed border-slate-300">
             Authorised Signatory
           </div>
@@ -482,11 +525,14 @@ export function InvoicePrintSheet({
       {voucher.terms && (
         <div className="mt-4 pt-3 border-t border-slate-200 text-[10px] text-slate-500 whitespace-pre-line">
           <div className="font-bold uppercase tracking-wider text-slate-600 mb-0.5">
-            Terms & Conditions
+            Terms &amp; Conditions
           </div>
           {voucher.terms}
         </div>
       )}
+      <div className="mt-3 text-center text-[10px] text-slate-500">
+        This is a Computer Generated Invoice
+      </div>
     </article>
   );
 }

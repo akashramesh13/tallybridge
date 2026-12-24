@@ -124,7 +124,23 @@ export async function downloadVoucherPdf(
   );
   doc.text(`Reverse Charge: ${voucher.reverseCharge ? 'Yes' : 'No'}`, margin + contentW * 0.62, y + 16);
 
-  y += 24;
+  if (voucher.patientDetails || voucher.dcNo || voucher.poNumber) {
+    y += 22;
+    const extraMeta = [
+      voucher.dcNo ? `DC No: ${voucher.dcNo}` : '',
+      voucher.poNumber ? `PO No: ${voucher.poNumber}` : '',
+      voucher.patientDetails ? `Patient: ${voucher.patientDetails.replace(/\r?\n/g, ' | ')}` : '',
+    ]
+      .filter(Boolean)
+      .join('   ·   ');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(...ink);
+    doc.text(extraMeta.slice(0, 110), margin + 2, y);
+    y += 4;
+  } else {
+    y += 24;
+  }
 
   // Line Items Table Header
   const colX = {
@@ -308,14 +324,16 @@ export async function downloadVoucherPdf(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
     doc.setTextColor(...muted);
-    doc.text('BANK & PAYMENT DETAILS', margin, y);
+    doc.text("COMPANY'S BANK DETAILS", margin, y);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(...ink);
     doc.setFontSize(8.2);
-    doc.text(`${business.bankName} (${business.bankBranch})`, margin, y + 5);
-    doc.text(`A/C No: ${business.accountNumber}   IFSC: ${business.ifsc}`, margin, y + 9.5);
+    doc.text(`A/c Holder's Name: ${business.bankAccountHolder || business.name}`, margin, y + 5);
+    doc.text(`Bank Name: ${business.bankName}`, margin, y + 9.2);
+    doc.text(`A/c No.: ${business.accountNumber}`, margin, y + 13.4);
+    doc.text(`Branch & IFS Code: ${business.bankBranch} & ${business.ifsc}`, margin, y + 17.6);
     if (business.upiId) {
-      doc.text(`UPI ID: ${business.upiId}`, margin, y + 14);
+      doc.text(`UPI ID: ${business.upiId}`, margin, y + 21.8);
     }
   }
 

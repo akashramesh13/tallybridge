@@ -1,7 +1,7 @@
 import { createSeedState, SCHEMA_VERSION } from '../data/seedData';
 import type { AppState } from '../types/domain';
 
-const STORAGE_KEY = 'tallybridge_state_v1';
+const STORAGE_KEY = 'tallybridge_state_v2';
 
 export function loadAppState(): AppState {
   try {
@@ -15,9 +15,9 @@ export function loadAppState(): AppState {
     return {
       schemaVersion: SCHEMA_VERSION,
       business: { ...seed.business, ...parsed.business },
-      parties: Array.isArray(parsed.parties) ? parsed.parties : seed.parties,
-      products: Array.isArray(parsed.products) ? parsed.products : seed.products,
-      vouchers: Array.isArray(parsed.vouchers) ? parsed.vouchers : seed.vouchers,
+      parties: Array.isArray(parsed.parties) ? parsed.parties : [],
+      products: Array.isArray(parsed.products) ? parsed.products : [],
+      vouchers: Array.isArray(parsed.vouchers) ? parsed.vouchers : [],
     };
   } catch {
     return createSeedState();

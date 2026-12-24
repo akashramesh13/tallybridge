@@ -10,6 +10,7 @@ import {
   buildGetLedgersXml,
   buildGetStockItemsXml,
   buildGetVouchersXml,
+  computeNextVoucherNumber,
   parseCompaniesXml,
   parseLedgersXml,
   parseStockItemsXml,
@@ -25,12 +26,15 @@ import {
 } from './cloudBackupProviders.js';
 
 const app = express();
-const store = createLocalStore(config.dataDir);
+const store = createLocalStore(config.dataDir, {
+  tallyUrl: config.tallyUrl,
+  companyName: config.tallyCompanyName,
+  ledgerNames: config.ledgerMapOverride || {},
+});
 
 app.use(
   cors({
     origin(origin, callback) {
-      // Allow same-origin / curl / desktop requests without Origin header
       if (!origin || config.allowedOrigins.includes(origin)) {
         callback(null, true);
         return;
@@ -48,7 +52,7 @@ function getTallyOptions(req) {
     companyName:
       typeof req.query.company === 'string' && req.query.company.trim()
         ? req.query.company.trim()
-        : state.settings.companyName || '',
+        : state.settings.companyName || config.tallyCompanyName || '',
     timeoutMs: config.tallyTimeoutMs,
   };
 }
@@ -61,6 +65,15 @@ function sendError(res, status, message, details = undefined) {
   });
 }
 
+function getDefaultFromDate() {
+  const dt = new Date();
+  dt.setDate(dt.getDate() - 30);
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 /* ---------- 1. Health & Live Tally Connection Status ---------- */
 
 app.get('/api/status', async (req, res) => {
@@ -71,7 +84,7 @@ app.get('/api/status', async (req, res) => {
   try {
     const rawXml = await postToTally(buildGetCompaniesXml(), {
       tallyUrl: opts.tallyUrl,
-      timeoutMs: Math.min(opts.timeoutMs, 3500),
+      timeoutMs: Math.min(opts.timeoutMs, 4000),
     });
     const companies = parseCompaniesXml(rawXml);
     const activeCompany =
@@ -167,7 +180,7 @@ app.put('/api/settings', (req, res) => {
   res.json({ ok: true, settings: next.settings });
 });
 
-/* ---------- 3. Ledgers (Customers & Suppliers) ---------- */
+/* ---------- 3. Ledgers (Customers & Suppliers + Tax Ledgers) ---------- */
 
 app.get('/api/ledgers', async (req, res) => {
   const opts = getTallyOptions(req);
@@ -289,7 +302,7 @@ app.post('/api/stock-items', async (req, res) => {
     group: String(body.group || 'Primary').trim() || 'Primary',
     unit: String(body.unit || 'Nos').trim() || 'Nos',
     hsn: String(body.hsn || '').trim(),
-    gstRate: Number(body.gstRate ?? 18),
+    gstRate: Number(body.gstRate ?? 5),
     openingQty: Number(body.openingQty ?? 0),
     openingRatePaise: Number(body.openingRatePaise ?? 0),
     taxability: String(body.taxability || 'Taxable'),
@@ -326,7 +339,7 @@ app.post('/api/stock-items', async (req, res) => {
 
 app.get('/api/vouchers', async (req, res) => {
   const opts = getTallyOptions(req);
-  const fromDate = typeof req.query.fromDate === 'string' ? req.query.fromDate : '';
+  const fromDate = typeof req.query.fromDate === 'string' && req.query.fromDate ? req.query.fromDate : getDefaultFromDate();
   const toDate = typeof req.query.toDate === 'string' ? req.query.toDate : '';
 
   try {
@@ -335,12 +348,15 @@ app.get('/api/vouchers', async (req, res) => {
       opts,
     );
     const vouchers = parseVouchersXml(rawXml);
+    const nextSale = computeNextVoucherNumber(vouchers, 'sale');
+    const nextPurchase = computeNextVoucherNumber(vouchers, 'purchase');
+
     store.update((s) => {
       s.cache.vouchers = vouchers;
       s.cache.lastSyncedAt = new Date().toISOString();
       return s;
     });
-    res.json({ ok: true, source: 'tally', vouchers });
+    res.json({ ok: true, source: 'tally', vouchers, nextSale, nextPurchase });
   } catch (err) {
     const cached = store.read().cache.vouchers;
     res.json({
@@ -348,6 +364,8 @@ app.get('/api/vouchers', async (req, res) => {
       source: 'cache',
       warning: err instanceof Error ? err.message : 'Showing cached vouchers while Tally is offline.',
       vouchers: cached,
+      nextSale: computeNextVoucherNumber(cached, 'sale'),
+      nextPurchase: computeNextVoucherNumber(cached, 'purchase'),
     });
   }
 });
@@ -366,26 +384,10 @@ app.post('/api/vouchers', async (req, res) => {
     return;
   }
 
-  const isSale = voucher.type === 'sale';
-  const ledgerNames = {
-    salesLedger: state.settings.ledgerNames.salesLedger,
-    purchaseLedger: state.settings.ledgerNames.purchaseLedger,
-    cgstLedger: isSale
-      ? state.settings.ledgerNames.cgstLedger
-      : state.settings.ledgerNames.inputCgstLedger,
-    sgstLedger: isSale
-      ? state.settings.ledgerNames.sgstLedger
-      : state.settings.ledgerNames.inputSgstLedger,
-    igstLedger: isSale
-      ? state.settings.ledgerNames.igstLedger
-      : state.settings.ledgerNames.inputIgstLedger,
-    roundOffLedger: state.settings.ledgerNames.roundOffLedger,
-  };
-
   const xml = buildCreateVoucherXml({
     companyName: opts.companyName,
     voucher,
-    ledgerNames,
+    ledgerNames: state.settings.ledgerNames,
   });
 
   try {
@@ -398,6 +400,7 @@ app.post('/api/vouchers', async (req, res) => {
     res.status(201).json({ ok: true, synced: true, tallyResult: result });
   } catch (err) {
     if (req.body?.queueIfOffline !== false) {
+      const isSale = voucher.type === 'sale';
       const label = `${isSale ? 'Sales' : 'Purchase'} ${voucher.voucherNumber || ''} — ${voucher.partySnapshot?.name || ''}`.trim();
       store.enqueueSyncItem({
         entityType: 'voucher',
@@ -437,24 +440,10 @@ app.post('/api/sync-queue/retry', async (req, res) => {
       } else if (item.entityType === 'stock_item') {
         xml = buildCreateStockItemXml({ companyName: opts.companyName, ...item.payload });
       } else if (item.entityType === 'voucher') {
-        const isSale = item.payload?.type === 'sale';
         xml = buildCreateVoucherXml({
           companyName: opts.companyName,
           voucher: item.payload,
-          ledgerNames: {
-            salesLedger: state.settings.ledgerNames.salesLedger,
-            purchaseLedger: state.settings.ledgerNames.purchaseLedger,
-            cgstLedger: isSale
-              ? state.settings.ledgerNames.cgstLedger
-              : state.settings.ledgerNames.inputCgstLedger,
-            sgstLedger: isSale
-              ? state.settings.ledgerNames.sgstLedger
-              : state.settings.ledgerNames.inputSgstLedger,
-            igstLedger: isSale
-              ? state.settings.ledgerNames.igstLedger
-              : state.settings.ledgerNames.inputIgstLedger,
-            roundOffLedger: state.settings.ledgerNames.roundOffLedger,
-          },
+          ledgerNames: state.settings.ledgerNames,
         });
       }
 
@@ -500,7 +489,7 @@ app.delete('/api/sync-queue/:queueId', (req, res) => {
   res.json({ ok: true, queue: next.syncQueue });
 });
 
-/* ---------- 7. Backups (Local Folder ZIP + Google Drive / OneDrive hooks) ---------- */
+/* ---------- 7. Backups ---------- */
 
 app.get('/api/backups/status', (_req, res) => {
   const state = store.read();
@@ -591,8 +580,6 @@ app.post('/api/backups/run', async (req, res) => {
   }
 });
 
-/* ---------- Error Handler ---------- */
-
 app.use((err, _req, res, _next) => {
   const message = err instanceof Error ? err.message : 'Unexpected backend error';
   sendError(res, 500, message);
@@ -600,5 +587,5 @@ app.use((err, _req, res, _next) => {
 
 app.listen(config.port, () => {
   console.log(`TallyBridge backend proxy listening on http://localhost:${config.port}`);
-  console.log(`Configured Tally HTTP Gateway: ${config.tallyUrl}`);
+  console.log(`Configured Tally HTTP Gateway: ${config.tallyUrl} (Company: ${config.tallyCompanyName})`);
 });

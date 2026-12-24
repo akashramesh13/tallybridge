@@ -1,408 +1,59 @@
-import { addDaysISO, todayISO } from '../lib/format';
-import { calculateVoucherTotals } from '../lib/tax';
-import type { AppState, LineItemDraft, Party, Product, Voucher } from '../types/domain';
+import type { AppState } from '../types/domain';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
-function makeVoucher(params: {
-  id: string;
-  type: 'sale' | 'purchase';
-  voucherNumber: string;
-  supplierInvoiceNumber?: string;
-  date: string;
-  party: Party;
-  businessStateCode: string;
-  items: LineItemDraft[];
-  paidPaise?: number;
-  paymentMode?: 'upi' | 'cash' | 'bank_transfer' | 'cheque' | 'card';
-  notes?: string;
-}): Voucher {
-  const totals = calculateVoucherTotals({
-    items: params.items,
-    businessStateCode: params.businessStateCode,
-    placeOfSupplyStateCode: params.party.stateCode,
-    roundOffEnabled: true,
-  });
-  const paid = params.paidPaise ?? 0;
-  return {
-    id: params.id,
-    type: params.type,
-    voucherNumber: params.voucherNumber,
-    supplierInvoiceNumber: params.supplierInvoiceNumber,
-    date: params.date,
-    dueDate: addDaysISO(params.date, 15),
-    partyId: params.party.id,
-    partySnapshot: {
-      name: params.party.name,
-      gstin: params.party.gstin,
-      phone: params.party.phone,
-      address: params.party.address,
-      city: params.party.city,
-      pincode: params.party.pincode,
-      stateCode: params.party.stateCode,
-    },
-    placeOfSupplyStateCode: params.party.stateCode,
-    taxModeOverride: null,
-    reverseCharge: false,
-    roundOffEnabled: true,
-    items: params.items,
-    extraCharge: null,
-    paymentModeHint: paid > 0 ? params.paymentMode ?? 'upi' : 'credit',
-    notes: params.notes ?? '',
-    terms: 'Goods once sold will not be taken back. Subject to Bengaluru jurisdiction.',
-    payments:
-      paid > 0
-        ? [
-            {
-              id: `pay_${params.id}`,
-              date: params.date,
-              amountPaise: paid,
-              mode: params.paymentMode ?? 'upi',
-              reference: params.type === 'sale' ? 'UPI Ref' : 'NEFT Ref',
-              note: '',
-            },
-          ]
-        : [],
-    totals,
-    tallySyncState: 'local',
-    tallySyncError: null,
-    createdAt: `${params.date}T10:30:00.000Z`,
-    updatedAt: `${params.date}T10:30:00.000Z`,
-  };
+function env(key: string, fallback = ''): string {
+  const val = import.meta.env[key] as string | undefined;
+  return typeof val === 'string' && val.trim() ? val.trim() : fallback;
 }
 
+function envInt(key: string, fallback: number): number {
+  const parsed = Number.parseInt(env(key, ''), 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+/**
+ * Loads business & bank details from gitignored `frontend/.env` (VITE_* variables).
+ * No real customer, product, bank, or GSTIN secrets are hardcoded in source control.
+ */
 export function createSeedState(): AppState {
-  const today = todayISO();
-  const yesterday = addDaysISO(today, -1);
-  const twoDaysAgo = addDaysISO(today, -2);
-
-  const parties: Party[] = [
-    {
-      id: 'pty_kaveri',
-      name: 'Kaveri Hardware & Electricals',
-      role: 'customer',
-      gstin: '29AABCK4812M1Z5',
-      pan: 'AABCK4812M',
-      phone: '9845012345',
-      email: 'accounts@kaverihardware.in',
-      address: '42, SP Road, Near Town Hall',
-      city: 'Bengaluru',
-      pincode: '560002',
-      stateCode: '29',
-      openingBalancePaise: 1250000,
-      notes: 'Regular wholesale buyer, prefers PDF on WhatsApp.',
-      source: 'local',
-      createdAt: '2026-10-01T09:00:00.000Z',
-    },
-    {
-      id: 'pty_surya',
-      name: 'Surya Traders (Chennai)',
-      role: 'customer',
-      gstin: '33AADCS9201K1Z8',
-      pan: 'AADCS9201K',
-      phone: '9840098765',
-      email: 'billing@suryatraders.in',
-      address: '18, Parry Corner, George Town',
-      city: 'Chennai',
-      pincode: '600001',
-      stateCode: '33',
-      openingBalancePaise: 0,
-      notes: 'Inter-state customer — IGST applies automatically.',
-      source: 'local',
-      createdAt: '2026-10-05T09:00:00.000Z',
-    },
-    {
-      id: 'pty_walkin',
-      name: 'Cash / Walk-in Customer',
-      role: 'customer',
-      gstin: '',
-      pan: '',
-      phone: '',
-      email: '',
-      address: 'Counter Sale',
-      city: 'Bengaluru',
-      pincode: '560002',
-      stateCode: '29',
-      openingBalancePaise: 0,
-      notes: 'Default B2C unregistered customer.',
-      source: 'local',
-      createdAt: '2026-10-01T09:00:00.000Z',
-    },
-    {
-      id: 'pty_bharat_cables',
-      name: 'Bharat Cables & Wires Pvt Ltd',
-      role: 'supplier',
-      gstin: '27AAACB7731D1Z2',
-      pan: 'AAACB7731D',
-      phone: '9820011223',
-      email: 'dispatch@bharatcables.in',
-      address: 'Plot 14, MIDC Industrial Estate',
-      city: 'Pune',
-      pincode: '411019',
-      stateCode: '27',
-      openingBalancePaise: -2400000,
-      notes: 'Primary wire & cable distributor.',
-      source: 'local',
-      createdAt: '2026-09-12T09:00:00.000Z',
-    },
-    {
-      id: 'pty_nandi',
-      name: 'Nandi Lighting Distributors',
-      role: 'supplier',
-      gstin: '29AABCN3390F1Z1',
-      pan: 'AABCN3390F',
-      phone: '9900155667',
-      email: 'sales@nandilighting.in',
-      address: '7, Chickpet Main Road',
-      city: 'Bengaluru',
-      pincode: '560053',
-      stateCode: '29',
-      openingBalancePaise: 0,
-      notes: 'Local supplier — CGST + SGST.',
-      source: 'local',
-      createdAt: '2026-09-20T09:00:00.000Z',
-    },
-  ];
-
-  const products: Product[] = [
-    {
-      id: 'prd_led9',
-      name: 'LED Bulb 9W Cool Daylight',
-      sku: 'LED-9W-CD',
-      group: 'Lighting',
-      hsn: '8539',
-      unit: 'pcs',
-      salePricePaise: 8500,
-      purchasePricePaise: 5800,
-      gstRate: 12,
-      taxTreatment: 'taxable',
-      stockQty: 140,
-      lowStockAlert: 25,
-      isService: false,
-      description: 'B22 base energy-saving bulb, 1-year warranty.',
-      source: 'local',
-      createdAt: '2026-10-01T09:00:00.000Z',
-    },
-    {
-      id: 'prd_wire15',
-      name: 'FR PVC Copper Wire 1.5 sq.mm (90m)',
-      sku: 'WR-15-90',
-      group: 'Cables & Wires',
-      hsn: '8544',
-      unit: 'box',
-      salePricePaise: 165000,
-      purchasePricePaise: 132000,
-      gstRate: 18,
-      taxTreatment: 'taxable',
-      stockQty: 28,
-      lowStockAlert: 8,
-      isService: false,
-      description: 'Flame-retardant single-core copper coil.',
-      source: 'local',
-      createdAt: '2026-10-01T09:00:00.000Z',
-    },
-    {
-      id: 'prd_switch',
-      name: 'Modular Switch 6A (1-Way)',
-      sku: 'SW-6A-1W',
-      group: 'Switches',
-      hsn: '8536',
-      unit: 'pcs',
-      salePricePaise: 4200,
-      purchasePricePaise: 2700,
-      gstRate: 18,
-      taxTreatment: 'taxable',
-      stockQty: 6,
-      lowStockAlert: 20,
-      isService: false,
-      description: 'Polycarbonate white modular switch.',
-      source: 'local',
-      createdAt: '2026-10-01T09:00:00.000Z',
-    },
-    {
-      id: 'prd_fan',
-      name: 'Ceiling Fan 1200mm BLDC',
-      sku: 'FAN-1200-BLDC',
-      group: 'Appliances',
-      hsn: '8414',
-      unit: 'pcs',
-      salePricePaise: 285000,
-      purchasePricePaise: 220000,
-      gstRate: 18,
-      taxTreatment: 'taxable',
-      stockQty: 14,
-      lowStockAlert: 5,
-      isService: false,
-      description: 'Remote-controlled 28W energy-efficient fan.',
-      source: 'local',
-      createdAt: '2026-10-01T09:00:00.000Z',
-    },
-    {
-      id: 'prd_mcb',
-      name: 'MCB Single Pole 16A C-Curve',
-      sku: 'MCB-1P-16A',
-      group: 'Protection',
-      hsn: '8536',
-      unit: 'pcs',
-      salePricePaise: 19500,
-      purchasePricePaise: 13500,
-      gstRate: 18,
-      taxTreatment: 'taxable',
-      stockQty: 52,
-      lowStockAlert: 10,
-      isService: false,
-      description: '10kA breaking capacity miniature circuit breaker.',
-      source: 'local',
-      createdAt: '2026-10-01T09:00:00.000Z',
-    },
-    {
-      id: 'prd_install',
-      name: 'Site Wiring & Installation Charges',
-      sku: 'SRV-INST',
-      group: 'Services',
-      hsn: '9987',
-      unit: 'srv',
-      salePricePaise: 150000,
-      purchasePricePaise: 0,
-      gstRate: 18,
-      taxTreatment: 'taxable',
-      stockQty: 0,
-      lowStockAlert: 0,
-      isService: true,
-      description: 'Labour & installation service charge.',
-      source: 'local',
-      createdAt: '2026-10-01T09:00:00.000Z',
-    },
-  ];
-
-  const v1 = makeVoucher({
-    id: 'vch_001',
-    type: 'sale',
-    voucherNumber: 'INV/26-27/0041',
-    date: today,
-    party: parties[0]!,
-    businessStateCode: '29',
-    items: [
-      {
-        id: 'li_1',
-        productId: 'prd_wire15',
-        name: 'FR PVC Copper Wire 1.5 sq.mm (90m)',
-        hsn: '8544',
-        unit: 'box',
-        qty: 5,
-        ratePaise: 165000,
-        discountMode: 'percent',
-        discountValue: 5,
-        gstRate: 18,
-        taxTreatment: 'taxable',
-        taxInclusive: false,
-      },
-      {
-        id: 'li_2',
-        productId: 'prd_led9',
-        name: 'LED Bulb 9W Cool Daylight',
-        hsn: '8539',
-        unit: 'pcs',
-        qty: 30,
-        ratePaise: 8500,
-        discountMode: 'percent',
-        discountValue: 0,
-        gstRate: 12,
-        taxTreatment: 'taxable',
-        taxInclusive: false,
-      },
-    ],
-    paidPaise: 500000,
-    paymentMode: 'upi',
-    notes: 'Delivered via auto rickshaw.',
-  });
-
-  const v2 = makeVoucher({
-    id: 'vch_002',
-    type: 'sale',
-    voucherNumber: 'INV/26-27/0042',
-    date: yesterday,
-    party: parties[1]!,
-    businessStateCode: '29',
-    items: [
-      {
-        id: 'li_3',
-        productId: 'prd_fan',
-        name: 'Ceiling Fan 1200mm BLDC',
-        hsn: '8414',
-        unit: 'pcs',
-        qty: 4,
-        ratePaise: 285000,
-        discountMode: 'percent',
-        discountValue: 0,
-        gstRate: 18,
-        taxTreatment: 'taxable',
-        taxInclusive: false,
-      },
-    ],
-    paidPaise: 1345200,
-    paymentMode: 'bank_transfer',
-    notes: 'Dispatched via VRL Logistics.',
-  });
-
-  const v3 = makeVoucher({
-    id: 'vch_003',
-    type: 'purchase',
-    voucherNumber: 'PUR/26-27/0018',
-    supplierInvoiceNumber: 'BC/MUM/892',
-    date: twoDaysAgo,
-    party: parties[3]!,
-    businessStateCode: '29',
-    items: [
-      {
-        id: 'li_4',
-        productId: 'prd_wire15',
-        name: 'FR PVC Copper Wire 1.5 sq.mm (90m)',
-        hsn: '8544',
-        unit: 'box',
-        qty: 20,
-        ratePaise: 132000,
-        discountMode: 'percent',
-        discountValue: 2,
-        gstRate: 18,
-        taxTreatment: 'taxable',
-        taxInclusive: false,
-      },
-    ],
-    paidPaise: 0,
-    notes: 'Credit 30 days.',
-  });
+  const businessName = env('VITE_BUSINESS_NAME', 'Your Company');
+  const upiId = env('VITE_BANK_UPI_ID', '');
+  const accountNumber = env('VITE_BANK_ACCOUNT_NUMBER', '');
 
   return {
     schemaVersion: SCHEMA_VERSION,
     business: {
-      name: 'Shree Ganesh Electricals',
-      tagline: 'Wholesale & Retail Electrical Supplies',
-      gstin: '29AABCS1429B1Z5',
-      pan: 'AABCS1429B',
-      phone: '9845099887',
-      email: 'sales@shreeganeshelectricals.in',
-      address: '108, Avenue Road, Opposite Rice Memorial Church',
-      city: 'Bengaluru',
-      pincode: '560002',
-      stateCode: '29',
-      bankName: 'State Bank of India',
-      bankBranch: 'Avenue Road, Bengaluru',
-      accountNumber: '38910422567',
-      ifsc: 'SBIN0004123',
-      upiId: 'shreeganeshelectricals@sbi',
-      invoicePrefix: 'INV/26-27/',
-      purchasePrefix: 'PUR/26-27/',
-      nextInvoiceSeq: 43,
-      nextPurchaseSeq: 19,
-      defaultTerms: '1. Goods once sold will not be taken back.\n2. Interest @ 18% p.a. will be charged on delayed payments.\n3. Subject to Bengaluru jurisdiction.',
-      defaultDueDays: 15,
-      showUpiQr: true,
-      showBankDetails: true,
+      name: businessName,
+      tagline: env('VITE_BUSINESS_TAGLINE', ''),
+      gstin: env('VITE_BUSINESS_GSTIN', ''),
+      pan: env('VITE_BUSINESS_PAN', ''),
+      phone: env('VITE_BUSINESS_PHONE', ''),
+      email: env('VITE_BUSINESS_EMAIL', ''),
+      address: env('VITE_BUSINESS_ADDRESS', ''),
+      city: env('VITE_BUSINESS_CITY', ''),
+      pincode: env('VITE_BUSINESS_PINCODE', ''),
+      stateCode: env('VITE_BUSINESS_STATE_CODE', '33'),
+      bankAccountHolder: env('VITE_BANK_ACCOUNT_HOLDER', businessName),
+      bankName: env('VITE_BANK_NAME', ''),
+      bankBranch: env('VITE_BANK_BRANCH', ''),
+      accountNumber,
+      ifsc: env('VITE_BANK_IFSC', ''),
+      upiId,
+      invoicePrefix: env('VITE_INVOICE_PREFIX', 'INV/'),
+      invoiceSuffix: env('VITE_INVOICE_SUFFIX', '/26-27'),
+      purchasePrefix: env('VITE_PURCHASE_PREFIX', 'PUR/'),
+      purchaseSuffix: env('VITE_PURCHASE_SUFFIX', '/26-27'),
+      nextInvoiceSeq: envInt('VITE_INVOICE_NEXT_SEQ', 1),
+      nextPurchaseSeq: envInt('VITE_PURCHASE_NEXT_SEQ', 1),
+      defaultTerms: '',
+      defaultDueDays: 30,
+      showUpiQr: Boolean(upiId),
+      showBankDetails: Boolean(accountNumber),
       largeText: false,
     },
-    parties,
-    products,
-    vouchers: [v1, v2, v3],
+    parties: [],
+    products: [],
+    vouchers: [],
   };
 }

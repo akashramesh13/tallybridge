@@ -53,13 +53,16 @@ export interface BusinessProfile {
   city: string;
   pincode: string;
   stateCode: string;
+  bankAccountHolder: string;
   bankName: string;
   bankBranch: string;
   accountNumber: string;
   ifsc: string;
   upiId: string;
   invoicePrefix: string;
+  invoiceSuffix: string;
   purchasePrefix: string;
+  purchaseSuffix: string;
   nextInvoiceSeq: number;
   nextPurchaseSeq: number;
   defaultTerms: string;
@@ -81,7 +84,6 @@ export interface Party {
   city: string;
   pincode: string;
   stateCode: string;
-  /** Positive means party owes business (receivable) in paise. Negative means business owes party. */
   openingBalancePaise: number;
   notes: string;
   source?: 'tally' | 'local';
@@ -142,6 +144,14 @@ export interface Voucher {
   type: VoucherType;
   voucherNumber: string;
   supplierInvoiceNumber?: string;
+  dcNo?: string;
+  deliveryNote?: string;
+  poNumber?: string;
+  poDate?: string;
+  despatchDocNo?: string;
+  despatchThru?: string;
+  destination?: string;
+  patientDetails?: string;
   date: string;
   dueDate: string;
   partyId: string;

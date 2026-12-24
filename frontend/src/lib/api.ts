@@ -23,6 +23,16 @@ export interface BackendSettings {
     inputSgstLedger: string;
     inputIgstLedger: string;
     roundOffLedger: string;
+    salesByRate?: Record<string, string>;
+    interSalesByRate?: Record<string, string>;
+    purchaseByRate?: Record<string, string>;
+    interPurchaseByRate?: Record<string, string>;
+    outputCgstByRate?: Record<string, string>;
+    outputSgstByRate?: Record<string, string>;
+    outputIgstByRate?: Record<string, string>;
+    inputCgstByRate?: Record<string, string>;
+    inputSgstByRate?: Record<string, string>;
+    inputIgstByRate?: Record<string, string>;
   };
   backup: {
     tallyDataPath: string;
@@ -97,6 +107,24 @@ export interface TallyStockItemDTO {
   ratePaise: number;
 }
 
+export interface TallyVoucherDTO {
+  date: string;
+  type: 'sale' | 'purchase';
+  voucherTypeName: string;
+  voucherNumber: string;
+  partyName: string;
+  reference: string;
+  narration: string;
+  amountPaise: number;
+}
+
+export interface NextVoucherNumberDTO {
+  prefix: string;
+  suffix: string;
+  nextSeq: number;
+  nextNumber: string;
+}
+
 export interface WriteApiResponse {
   ok: boolean;
   synced?: boolean;
@@ -119,7 +147,7 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
       'Content-Type': 'application/json',
       ...(init?.headers ?? {}),
     },
-    signal: init?.signal ?? AbortSignal.timeout(7000),
+    signal: init?.signal ?? AbortSignal.timeout(12000),
   });
   const data = (await response.json().catch(() => ({}))) as T & { error?: string };
   if (!response.ok) {
@@ -182,6 +210,16 @@ export const tallyApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  getVouchers: (fromDate?: string) =>
+    apiRequest<{
+      ok: boolean;
+      source: 'tally' | 'cache';
+      vouchers: TallyVoucherDTO[];
+      nextSale: NextVoucherNumberDTO;
+      nextPurchase: NextVoucherNumberDTO;
+      warning?: string;
+    }>(`/api/vouchers${fromDate ? `?fromDate=${encodeURIComponent(fromDate)}` : ''}`),
 
   pushVoucher: (voucher: Voucher & { placeOfSupplyStateName?: string }, queueIfOffline = true) =>
     apiRequest<WriteApiResponse>('/api/vouchers', {

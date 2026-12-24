@@ -4,23 +4,25 @@
  * Production-ready XML builder and response parser for TallyPrime / Tally.ERP 9 Silver
  * running its built-in XML/HTTP Gateway (default: http://localhost:9000).
  *
+ * Uses Node's native `http`/`https` client with explicit `Content-Length` because TallyPrime's
+ * embedded HTTP server can be picky about chunked transfer encoding from `fetch()`.
+ *
  * Security & correctness invariants:
  * - Every interpolated user value passes through `escapeXml()` to prevent XML injection.
  * - Tally returns HTTP 200 even when a voucher/master fails validation! Always inspect
  *   `<CREATED>`, `<ALTERED>`, `<DELETED>`, `<ERRORS>`, `<EXCEPTIONS>`, and `<LINEERROR>`
  *   before treating any write as synced.
- * - Tally's XML uses attributes and repeated sibling tags unpredictably depending on version;
- *   `toArray()` normalizes single-object vs array results from fast-xml-parser.
- * - Monetary amounts sent to Tally use exact 2-decimal rupee strings formatted from integer paise
- *   so floating-point drift (e.g., 0.1 + 0.2) never enters the books.
+ * - Monetary amounts sent to Tally use exact 2-decimal rupee strings formatted from integer paise.
  */
 
+import http from 'node:http';
+import https from 'node:https';
 import { XMLParser } from 'fast-xml-parser';
 
 const xmlParser = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: '@_',
-  parseTagValue: false, // Keep GSTINs, phone numbers, HSN codes, and voucher numbers as exact strings
+  parseTagValue: false,
   trimValues: true,
   isArray: (tagName) =>
     [
@@ -44,7 +46,6 @@ export function escapeXml(value) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;')
-    // Strip illegal XML 1.0 control characters
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '');
 }
 
@@ -77,7 +78,7 @@ export function paiseToTallyAmount(paise) {
   return (safe / 100).toFixed(2);
 }
 
-/** Parse Tally amount strings like "-12,500.00" or "5400.00 Dr" / "100 Nos" into integer paise. */
+/** Parse Tally amount strings like "-12,500.00" or "5400.00 Dr" into integer paise. */
 export function parseTallyAmountToPaise(raw) {
   if (raw === null || raw === undefined) return 0;
   const str = String(raw).trim();
@@ -120,54 +121,75 @@ function companyHeader(companyName) {
 }
 
 /**
- * Send raw XML payload to TallyPrime / Tally.ERP 9 HTTP Gateway.
+ * Send raw XML payload to TallyPrime / Tally.ERP 9 HTTP Gateway using Node's native HTTP client.
  */
-export async function postToTally(xmlPayload, { tallyUrl, timeoutMs = 6000 }) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+export function postToTally(xmlPayload, { tallyUrl, timeoutMs = 10000 }) {
+  return new Promise((resolve, reject) => {
+    let parsedUrl;
+    try {
+      parsedUrl = new URL(tallyUrl);
+    } catch {
+      reject(new Error(`Invalid Tally Server URL: ${tallyUrl}`));
+      return;
+    }
 
-  try {
-    const response = await fetch(tallyUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'text/xml; charset=utf-8',
+    const client = parsedUrl.protocol === 'https:' ? https : http;
+    const bodyBuffer = Buffer.from(xmlPayload, 'utf8');
+
+    const req = client.request(
+      {
+        hostname: parsedUrl.hostname,
+        port: parsedUrl.port || (parsedUrl.protocol === 'https:' ? 443 : 80),
+        path: parsedUrl.pathname || '/',
+        method: 'POST',
+        headers: {
+          'Content-Type': 'text/xml; charset=utf-8',
+          'Content-Length': bodyBuffer.length,
+          Connection: 'close',
+        },
+        timeout: timeoutMs,
       },
-      body: xmlPayload,
-      signal: controller.signal,
+      (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => {
+          const rawText = Buffer.concat(chunks).toString('utf8');
+          if ((res.statusCode ?? 500) >= 400) {
+            reject(new Error(`Tally HTTP Gateway returned status ${res.statusCode}`));
+            return;
+          }
+          resolve(rawText);
+        });
+      },
+    );
+
+    req.on('timeout', () => {
+      req.destroy(new Error(`Timed out connecting to Tally at ${tallyUrl} after ${timeoutMs}ms`));
     });
 
-    const rawText = await response.text();
-    if (!response.ok) {
-      throw new Error(`Tally HTTP Gateway returned status ${response.status}`);
-    }
-    return rawText;
-  } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error(`Timed out connecting to Tally at ${tallyUrl} after ${timeoutMs}ms`, {
-        cause: err,
-      });
-    }
-    throw new Error(
-      `Could not reach Tally at ${tallyUrl}. Make sure Tally is open and XML Server is enabled on port 9000.`,
-      { cause: err },
-    );
-  } finally {
-    clearTimeout(timer);
-  }
+    req.on('error', (err) => {
+      reject(
+        new Error(
+          `Could not reach Tally at ${tallyUrl}. Make sure TallyPrime is open and XML Server is enabled on port 9000.`,
+          { cause: err },
+        ),
+      );
+    });
+
+    req.write(bodyBuffer);
+    req.end();
+  });
 }
 
 /** Parse raw Tally XML string into JS object using fast-xml-parser. */
 export function parseXmlResponse(rawXml) {
   const cleaned = String(rawXml ?? '')
-    // Tally occasionally emits malformed numeric entities like &#4; that break XML parsers
     .replace(/&#(?:0*[0-8]|1[124-9]|2[0-9]|3[01]);/g, '');
   return xmlParser.parse(cleaned);
 }
 
 /**
  * Strictly inspect Tally's import/create response XML.
- * Tally returns `<CREATED>1</CREATED>` or `<ALTERED>1</ALTERED>` on success,
- * and `<LINEERROR>...</LINEERROR>` or `<ERRORS>1</ERRORS>` on business/validation errors.
  */
 export function parseTallyWriteResult(rawXml) {
   const parsed = parseXmlResponse(rawXml);
@@ -213,6 +235,39 @@ export function parseTallyWriteResult(rawXml) {
         (exceptions > 0
           ? 'Tally raised an exception while importing. Check ledger/tax names and voucher date.'
           : 'Tally did not confirm creation (<CREATED> was 0). Verify the active company and XML fields.'),
+  };
+}
+
+/**
+ * Given a list of sales vouchers from Tally (e.g., `INV/0257/26-27`), compute the next number.
+ */
+export function computeNextVoucherNumber(vouchers, type = 'sale') {
+  const matching = (vouchers || []).filter((v) => v.type === type && v.voucherNumber);
+  let bestPrefix = type === 'sale' ? 'INV/' : 'PUR/';
+  let bestSuffix = '/26-27';
+  let bestSeq = 0;
+  let bestPad = 4;
+
+  for (const v of matching) {
+    const raw = String(v.voucherNumber).trim();
+    // Prefer middle sequence before financial-year suffix like INV/0257/26-27
+    const fyMatch = /^(.*\/)(\d+)(\/\d{2}-\d{2})$/.exec(raw);
+    const m = fyMatch || /^(.*?)(\d+)([^0-9]*)$/.exec(raw);
+    if (!m) continue;
+    const seq = Number.parseInt(m[2], 10);
+    if (Number.isFinite(seq) && seq >= bestSeq) {
+      bestPrefix = m[1];
+      bestPad = m[2].length;
+      bestSuffix = m[3];
+      bestSeq = seq;
+    }
+  }
+
+  return {
+    prefix: bestPrefix,
+    suffix: bestSuffix,
+    nextSeq: bestSeq + 1,
+    nextNumber: `${bestPrefix}${String(bestSeq + 1).padStart(bestPad, '0')}${bestSuffix}`,
   };
 }
 
@@ -275,11 +330,9 @@ export function parseCompaniesXml(rawXml) {
     .filter((c) => Boolean(c.name));
 }
 
-/** 2. Fetch Ledgers (Sundry Debtors / Sundry Creditors / All). */
+/** 2. Fetch Ledgers (Sundry Debtors / Sundry Creditors / Duties & Taxes / Bank / All). */
 export function buildGetLedgersXml({ companyName = '', groupFilter = '' } = {}) {
-  const filterBlock = groupFilter
-    ? `<FILTERS>GroupFilter</FILTERS>`
-    : '';
+  const filterBlock = groupFilter ? `<FILTERS>GroupFilter</FILTERS>` : '';
   const systemFormula = groupFilter
     ? `<SYSTEM TYPE="Formulae" NAME="GroupFilter">$$IsChildOf:$Parent:"${escapeXml(groupFilter)}" OR $Parent = "${escapeXml(groupFilter)}"</SYSTEM>`
     : '';
@@ -355,7 +408,7 @@ export function parseLedgersXml(rawXml) {
     .filter((l) => Boolean(l.name));
 }
 
-/** 3. Fetch Stock Items with HSN, GST rate, unit, and closing stock balance. */
+/** 3. Fetch Stock Items with HSN, GST applicability, unit, and closing stock balance. */
 export function buildGetStockItemsXml({ companyName = '' } = {}) {
   return `<ENVELOPE>
   <HEADER>
@@ -416,7 +469,7 @@ export function parseStockItemsXml(rawXml) {
     .filter((s) => Boolean(s.name));
 }
 
-/** 4. Fetch Recent Sales & Purchase Vouchers from Tally. */
+/** 4. Fetch Recent Sales & Purchase Vouchers from Tally (fast lightweight summary). */
 export function buildGetVouchersXml({ companyName = '', fromDate = '', toDate = '' } = {}) {
   return `<ENVELOPE>
   <HEADER>
@@ -444,8 +497,6 @@ export function buildGetVouchersXml({ companyName = '', fromDate = '', toDate = 
             <NATIVEMETHOD>REFERENCE</NATIVEMETHOD>
             <NATIVEMETHOD>NARRATION</NATIVEMETHOD>
             <NATIVEMETHOD>AMOUNT</NATIVEMETHOD>
-            <NATIVEMETHOD>PERSISTEDVIEW</NATIVEMETHOD>
-            <NATIVEMETHOD>ALLINVENTORYENTRIES.LIST</NATIVEMETHOD>
             <FILTERS>SaleOrPurchase</FILTERS>
           </COLLECTION>
           <SYSTEM TYPE="Formulae" NAME="SaleOrPurchase">$VoucherTypeName = "Sales" OR $VoucherTypeName = "Purchase"</SYSTEM>
@@ -480,7 +531,7 @@ export function parseVouchersXml(rawXml) {
  * XML REQUEST TEMPLATES — WRITE (IMPORT) OPERATIONS
  * ========================================================================== */
 
-/** 5. Create or update a Customer / Supplier Ledger in Tally. */
+/** 5. Create a Customer / Supplier Ledger in Tally. */
 export function buildCreateLedgerXml({
   companyName = '',
   name,
@@ -502,7 +553,6 @@ export function buildCreateLedgerXml({
     .join('\n                ');
 
   const regType = gstin.trim() ? 'Regular' : 'Unregistered';
-  // In Tally XML, Debit balance is negative and Credit balance is positive.
   const isDebtor = /debtor/i.test(group);
   const tallyOpening =
     openingBalancePaise === 0
@@ -554,7 +604,7 @@ export function buildCreateStockItemXml({
   group = 'Primary',
   unit = 'Nos',
   hsn = '',
-  gstRate = 18,
+  gstRate = 5,
   openingQty = 0,
   openingRatePaise = 0,
   taxability = 'Taxable',
@@ -625,14 +675,17 @@ export function buildCreateStockItemXml({
 </ENVELOPE>`;
 }
 
+/** Resolve rate-specific Tally ledger name (matching real ledgers like `Output CGST @ 2.50%`). */
+function pickRateLedger(mapObj, rate, fallback) {
+  const key = String(rate);
+  if (mapObj && typeof mapObj === 'object' && mapObj[key]) {
+    return mapObj[key];
+  }
+  return fallback;
+}
+
 /**
- * 7. Create a Sales or Purchase Voucher (`OBJVIEW="Invoice Voucher View"`) with GST tax ledgers.
- *
- * Sign convention in Tally XML:
- * - SALES:    Party Ledger is Debit  (`ISDEEMEDPOSITIVE="Yes"`, negative amount).
- *             Sales & Tax Ledgers are Credit (`ISDEEMEDPOSITIVE="No"`, positive amount).
- * - PURCHASE: Party Ledger is Credit (`ISDEEMEDPOSITIVE="No"`, positive amount).
- *             Purchase & Tax Ledgers are Debit (`ISDEEMEDPOSITIVE="Yes"`, negative amount).
+ * 7. Create a Sales or Purchase Voucher (`OBJVIEW="Invoice Voucher View"`) with rate-wise GST ledgers.
  */
 export function buildCreateVoucherXml({
   companyName = '',
@@ -640,25 +693,63 @@ export function buildCreateVoucherXml({
   ledgerNames = {},
 }) {
   const isSale = voucher.type === 'sale';
+  const isInter = voucher.totals?.taxMode === 'inter';
   const vchTypeName = isSale ? 'Sales' : 'Purchase';
   const tallyDate = toTallyDate(voucher.date);
   const partyName = voucher.partySnapshot?.name || voucher.partyName || 'Cash';
   const partyState = voucher.placeOfSupplyStateName || voucher.partySnapshot?.stateName || '';
   const partyGstin = voucher.partySnapshot?.gstin || '';
 
-  const salesLedger = ledgerNames.salesLedger || 'Sales Accounts';
-  const purchaseLedger = ledgerNames.purchaseLedger || 'Purchase Accounts';
-  const cgstLedger = ledgerNames.cgstLedger || (isSale ? 'Output CGST' : 'Input CGST');
-  const sgstLedger = ledgerNames.sgstLedger || (isSale ? 'Output SGST' : 'Input SGST');
-  const igstLedger = ledgerNames.igstLedger || (isSale ? 'Output IGST' : 'Input IGST');
+  const fallbackSales = ledgerNames.salesLedger || 'Sales Accounts';
+  const fallbackPurchase = ledgerNames.purchaseLedger || 'Purchase Accounts';
   const roundOffLedger = ledgerNames.roundOffLedger || 'Round Off';
 
   const grandTotalPaise = Math.round(voucher.totals.grandTotalPaise);
   const taxablePaise = Math.round(voucher.totals.taxableTotalPaise);
-  const cgstPaise = Math.round(voucher.totals.cgstTotalPaise);
-  const sgstPaise = Math.round(voucher.totals.sgstTotalPaise);
-  const igstPaise = Math.round(voucher.totals.igstTotalPaise);
   const roundOffPaise = Math.round(voucher.totals.roundOffPaise || 0);
+
+  // Aggregate tax ledgers BY GST RATE so multi-rate bills hit the exact Tally ledger (e.g. Output CGST @ 2.50%, Output CGST @ 6%)
+  const cgstByLedger = new Map();
+  const sgstByLedger = new Map();
+  const igstByLedger = new Map();
+
+  (voucher.items || []).forEach((item, idx) => {
+    const lineTotals = voucher.totals.lines?.[idx];
+    if (!lineTotals) return;
+    const rate = lineTotals.effectiveGstRate ?? item.gstRate ?? 0;
+    if (lineTotals.cgstPaise > 0) {
+      const name = isSale
+        ? pickRateLedger(ledgerNames.outputCgstByRate, rate, ledgerNames.cgstLedger || `Output CGST @ ${rate / 2}%`)
+        : pickRateLedger(ledgerNames.inputCgstByRate, rate, ledgerNames.inputCgstLedger || `Input CGST @ ${rate / 2}%`);
+      cgstByLedger.set(name, (cgstByLedger.get(name) || 0) + Math.round(lineTotals.cgstPaise));
+    }
+    if (lineTotals.sgstPaise > 0) {
+      const name = isSale
+        ? pickRateLedger(ledgerNames.outputSgstByRate, rate, ledgerNames.sgstLedger || `Output SGST @ ${rate / 2}%`)
+        : pickRateLedger(ledgerNames.inputSgstByRate, rate, ledgerNames.inputSgstLedger || `Input SGST @ ${rate / 2}%`);
+      sgstByLedger.set(name, (sgstByLedger.get(name) || 0) + Math.round(lineTotals.sgstPaise));
+    }
+    if (lineTotals.igstPaise > 0) {
+      const name = isSale
+        ? pickRateLedger(ledgerNames.outputIgstByRate, rate, ledgerNames.igstLedger || `Output IGST @ ${rate}%`)
+        : pickRateLedger(ledgerNames.inputIgstByRate, rate, ledgerNames.inputIgstLedger || `Input IGST @ ${rate}%`);
+      igstByLedger.set(name, (igstByLedger.get(name) || 0) + Math.round(lineTotals.igstPaise));
+    }
+  });
+
+  // Fallback if totals carried tax not tied to line items (e.g. extra charges or legacy payloads)
+  if (cgstByLedger.size === 0 && Math.round(voucher.totals.cgstTotalPaise || 0) > 0) {
+    const name = ledgerNames.cgstLedger || (isSale ? 'Output CGST @ 2.50%' : 'Input CGST @ 2.50%');
+    cgstByLedger.set(name, Math.round(voucher.totals.cgstTotalPaise));
+  }
+  if (sgstByLedger.size === 0 && Math.round(voucher.totals.sgstTotalPaise || 0) > 0) {
+    const name = ledgerNames.sgstLedger || (isSale ? 'Output SGST @ 2.50%' : 'Input SGST @ 2.50%');
+    sgstByLedger.set(name, Math.round(voucher.totals.sgstTotalPaise));
+  }
+  if (igstByLedger.size === 0 && Math.round(voucher.totals.igstTotalPaise || 0) > 0) {
+    const name = ledgerNames.igstLedger || (isSale ? 'Output IGST @ 5%' : 'Input IGST @ 5%');
+    igstByLedger.set(name, Math.round(voucher.totals.igstTotalPaise));
+  }
 
   // Party Ledger Entry
   const partyAmount = paiseToTallyAmount(isSale ? -grandTotalPaise : grandTotalPaise);
@@ -672,28 +763,28 @@ export function buildCreateVoucherXml({
 
   // Tax Ledger Entries
   const taxLines = [];
-  if (cgstPaise > 0) {
+  for (const [ledgerName, paise] of cgstByLedger) {
     taxLines.push(`
             <LEDGERENTRIES.LIST>
-              <LEDGERNAME>${escapeXml(cgstLedger)}</LEDGERNAME>
+              <LEDGERNAME>${escapeXml(ledgerName)}</LEDGERNAME>
               <ISDEEMEDPOSITIVE>${isSale ? 'No' : 'Yes'}</ISDEEMEDPOSITIVE>
-              <AMOUNT>${paiseToTallyAmount(isSale ? cgstPaise : -cgstPaise)}</AMOUNT>
+              <AMOUNT>${paiseToTallyAmount(isSale ? paise : -paise)}</AMOUNT>
             </LEDGERENTRIES.LIST>`);
   }
-  if (sgstPaise > 0) {
+  for (const [ledgerName, paise] of sgstByLedger) {
     taxLines.push(`
             <LEDGERENTRIES.LIST>
-              <LEDGERNAME>${escapeXml(sgstLedger)}</LEDGERNAME>
+              <LEDGERNAME>${escapeXml(ledgerName)}</LEDGERNAME>
               <ISDEEMEDPOSITIVE>${isSale ? 'No' : 'Yes'}</ISDEEMEDPOSITIVE>
-              <AMOUNT>${paiseToTallyAmount(isSale ? sgstPaise : -sgstPaise)}</AMOUNT>
+              <AMOUNT>${paiseToTallyAmount(isSale ? paise : -paise)}</AMOUNT>
             </LEDGERENTRIES.LIST>`);
   }
-  if (igstPaise > 0) {
+  for (const [ledgerName, paise] of igstByLedger) {
     taxLines.push(`
             <LEDGERENTRIES.LIST>
-              <LEDGERNAME>${escapeXml(igstLedger)}</LEDGERNAME>
+              <LEDGERNAME>${escapeXml(ledgerName)}</LEDGERNAME>
               <ISDEEMEDPOSITIVE>${isSale ? 'No' : 'Yes'}</ISDEEMEDPOSITIVE>
-              <AMOUNT>${paiseToTallyAmount(isSale ? igstPaise : -igstPaise)}</AMOUNT>
+              <AMOUNT>${paiseToTallyAmount(isSale ? paise : -paise)}</AMOUNT>
             </LEDGERENTRIES.LIST>`);
   }
   if (roundOffPaise !== 0) {
@@ -711,10 +802,18 @@ export function buildCreateVoucherXml({
     .map((item, idx) => {
       const lineTotals = voucher.totals.lines?.[idx];
       const lineTaxablePaise = lineTotals ? Math.round(lineTotals.taxablePaise) : 0;
+      const rate = lineTotals?.effectiveGstRate ?? item.gstRate ?? 5;
       const amtStr = paiseToTallyAmount(isSale ? lineTaxablePaise : -lineTaxablePaise);
-      const qtyStr = `${item.qty} ${escapeXml(item.unit || 'Nos')}`;
-      const rateStr = `${paiseToTallyAmount(item.ratePaise)}/${escapeXml(item.unit || 'Nos')}`;
-      const acctLedger = isSale ? salesLedger : purchaseLedger;
+      const unitStr = item.unit === 'pcs' ? 'Nos' : item.unit || 'Nos';
+      const qtyStr = `${item.qty} ${escapeXml(unitStr)}`;
+      const rateStr = `${paiseToTallyAmount(item.ratePaise)}/${escapeXml(unitStr)}`;
+      const acctLedger = isSale
+        ? isInter
+          ? pickRateLedger(ledgerNames.interSalesByRate, rate, fallbackSales)
+          : pickRateLedger(ledgerNames.salesByRate, rate, fallbackSales)
+        : isInter
+          ? pickRateLedger(ledgerNames.interPurchaseByRate, rate, fallbackPurchase)
+          : pickRateLedger(ledgerNames.purchaseByRate, rate, fallbackPurchase);
       const discountPct = item.discountMode === 'percent' ? Number(item.discountValue || 0) : 0;
 
       return `
@@ -735,18 +834,18 @@ export function buildCreateVoucherXml({
     })
     .join('');
 
-  // Fallback accounting ledger line if no inventory items (service-only edge case)
   const fallbackAcctXml =
     (!voucher.items || voucher.items.length === 0) && taxablePaise > 0
       ? `
             <LEDGERENTRIES.LIST>
-              <LEDGERNAME>${escapeXml(isSale ? salesLedger : purchaseLedger)}</LEDGERNAME>
+              <LEDGERNAME>${escapeXml(isSale ? fallbackSales : fallbackPurchase)}</LEDGERNAME>
               <ISDEEMEDPOSITIVE>${isSale ? 'No' : 'Yes'}</ISDEEMEDPOSITIVE>
               <AMOUNT>${paiseToTallyAmount(isSale ? taxablePaise : -taxablePaise)}</AMOUNT>
             </LEDGERENTRIES.LIST>`
       : '';
 
-  const reference = voucher.supplierInvoiceNumber || voucher.voucherNumber || '';
+  const reference = voucher.supplierInvoiceNumber || voucher.dcNo || voucher.voucherNumber || '';
+  const narrationParts = [voucher.patientDetails, voucher.notes].filter(Boolean);
 
   return `<ENVELOPE>
   <HEADER>
@@ -775,7 +874,7 @@ export function buildCreateVoucherXml({
             ${partyGstin ? `<PARTYGSTIN>${escapeXml(partyGstin.toUpperCase())}</PARTYGSTIN>` : ''}
             <PERSISTEDVIEW>Invoice Voucher View</PERSISTEDVIEW>
             <ISINVOICE>Yes</ISINVOICE>
-            <NARRATION>${escapeXml(voucher.notes || '')}</NARRATION>
+            <NARRATION>${escapeXml(narrationParts.join(' | '))}</NARRATION>
             ${partyLedgerXml}
             ${fallbackAcctXml}
             ${inventoryXml}

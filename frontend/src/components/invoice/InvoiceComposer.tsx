@@ -68,7 +68,7 @@ function emptyLine(): LineItemDraft {
     ratePaise: 0,
     discountMode: 'percent',
     discountValue: 0,
-    gstRate: 18,
+    gstRate: 5,
     taxTreatment: 'taxable',
     taxInclusive: false,
   };
@@ -99,16 +99,20 @@ export function InvoiceComposer({
     formatVoucherNumber(
       isSale ? business.invoicePrefix : business.purchasePrefix,
       isSale ? business.nextInvoiceSeq : business.nextPurchaseSeq,
+      isSale ? business.invoiceSuffix : business.purchaseSuffix,
     ),
   );
   const [supplierInvoiceNumber, setSupplierInvoiceNumber] = useState('');
+  const [dcNo, setDcNo] = useState('');
+  const [poNumber, setPoNumber] = useState('');
+  const [patientDetails, setPatientDetails] = useState('');
   const [date, setDate] = useState(todayISO());
   const [dueDate, setDueDate] = useState(addDaysISO(todayISO(), business.defaultDueDays));
   const [partyId, setPartyId] = useState<string>(initialPartyId ?? '');
   const [placeOfSupply, setPlaceOfSupply] = useState(business.stateCode);
   const [taxModeOverride, setTaxModeOverride] = useState<TaxMode | null>(null);
   const [reverseCharge, setReverseCharge] = useState(false);
-  const [roundOffEnabled, setRoundOffEnabled] = useState(true);
+  const [roundOffEnabled, setRoundOffEnabled] = useState(false);
   const [items, setItems] = useState<LineItemDraft[]>([emptyLine()]);
   const [extraLabel, setExtraLabel] = useState('Freight / Delivery');
   const [extraAmount, setExtraAmount] = useState('');
@@ -126,12 +130,22 @@ export function InvoiceComposer({
       formatVoucherNumber(
         isSale ? business.invoicePrefix : business.purchasePrefix,
         isSale ? business.nextInvoiceSeq : business.nextPurchaseSeq,
+        isSale ? business.invoiceSuffix : business.purchaseSuffix,
       ),
     );
     setSupplierInvoiceNumber('');
     setInlineError(null);
     setTaxModeOverride(null);
-  }, [mode, isSale, business.invoicePrefix, business.purchasePrefix, business.nextInvoiceSeq, business.nextPurchaseSeq]);
+  }, [
+    mode,
+    isSale,
+    business.invoicePrefix,
+    business.invoiceSuffix,
+    business.purchasePrefix,
+    business.purchaseSuffix,
+    business.nextInvoiceSeq,
+    business.nextPurchaseSeq,
+  ]);
 
   // Apply duplicate/re-bill draft if provided
   useEffect(() => {
@@ -293,6 +307,9 @@ export function InvoiceComposer({
       type: mode,
       voucherNumber: voucherNumber.trim() || 'DRAFT',
       supplierInvoiceNumber: isSale ? undefined : supplierInvoiceNumber.trim() || undefined,
+      dcNo: dcNo.trim() || undefined,
+      poNumber: poNumber.trim() || undefined,
+      patientDetails: patientDetails.trim() || undefined,
       date,
       dueDate,
       partyId: selectedParty.id,
@@ -353,6 +370,9 @@ export function InvoiceComposer({
       setPaymentRef('');
       setPaymentMode('credit');
       setSupplierInvoiceNumber('');
+      setDcNo('');
+      setPoNumber('');
+      setPatientDetails('');
     } finally {
       setSaving(false);
     }
@@ -623,18 +643,59 @@ export function InvoiceComposer({
                 />
               </div>
             ) : (
-              <div className="col-span-2">
-                <label htmlFor="vch-due" className="block text-xs font-semibold text-slate-600 mb-1">
-                  Payment Due Date
-                </label>
-                <input
-                  id="vch-due"
-                  type="date"
-                  value={dueDate}
-                  onChange={(e) => setDueDate(e.target.value)}
-                  className="field-input w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-                />
-              </div>
+              <>
+                <div>
+                  <label htmlFor="vch-dc" className="block text-xs font-semibold text-slate-600 mb-1">
+                    DC No (optional)
+                  </label>
+                  <input
+                    id="vch-dc"
+                    type="text"
+                    value={dcNo}
+                    onChange={(e) => setDcNo(e.target.value)}
+                    placeholder="Delivery Challan"
+                    className="field-input w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="vch-po" className="block text-xs font-semibold text-slate-600 mb-1">
+                    PO No (optional)
+                  </label>
+                  <input
+                    id="vch-po"
+                    type="text"
+                    value={poNumber}
+                    onChange={(e) => setPoNumber(e.target.value)}
+                    placeholder="Purchase Order"
+                    className="field-input w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label htmlFor="vch-patient" className="block text-xs font-semibold text-slate-600 mb-1">
+                    Patient Details (optional)
+                  </label>
+                  <textarea
+                    id="vch-patient"
+                    rows={2}
+                    value={patientDetails}
+                    onChange={(e) => setPatientDetails(e.target.value)}
+                    placeholder={'e.g. Patient Name / Age / Sex\nIP No. · Ward / Unit'}
+                    className="field-input w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label htmlFor="vch-due" className="block text-xs font-semibold text-slate-600 mb-1">
+                    Payment Due Date
+                  </label>
+                  <input
+                    id="vch-due"
+                    type="date"
+                    value={dueDate}
+                    onChange={(e) => setDueDate(e.target.value)}
+                    className="field-input w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                  />
+                </div>
+              </>
             )}
           </div>
         </section>

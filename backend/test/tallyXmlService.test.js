@@ -4,6 +4,7 @@ import {
   buildCreateLedgerXml,
   buildCreateStockItemXml,
   buildCreateVoucherXml,
+  computeNextVoucherNumber,
   escapeXml,
   fromTallyDate,
   paiseToTallyAmount,
@@ -83,32 +84,75 @@ test('buildCreateStockItemXml splits GST rate equally into CGST and SGST', () =>
   assert.ok(xml.includes('<OPENINGBALANCE>50 mtr</OPENINGBALANCE>'));
 });
 
-test('buildCreateVoucherXml uses Invoice Voucher View and proper debit/credit signs for Sales', () => {
+test('buildCreateVoucherXml uses Invoice Voucher View, rate-wise GST ledgers, and exact signs for Sales', () => {
   const xml = buildCreateVoucherXml({
-    companyName: 'Ramesh Traders',
+    companyName: 'Acme Traders',
     voucher: {
       type: 'sale',
-      voucherNumber: 'INV-0042',
+      voucherNumber: 'INV/0258/26-27',
       date: '2026-12-24',
-      partySnapshot: { name: 'Kaveri Hardware', gstin: '29AAACK1234F1Z5' },
-      placeOfSupplyStateName: 'Karnataka',
-      items: [{ name: 'LED Bulb 9W', qty: 10, unit: 'pcs', ratePaise: 10000, discountMode: 'percent', discountValue: 0 }],
+      partySnapshot: { name: 'City Hospital' },
+      placeOfSupplyStateName: 'Tamil Nadu',
+      patientDetails: 'TEST PATIENT 30/M | IP.1001',
+      items: [
+        {
+          name: 'Sample Item',
+          qty: 1,
+          unit: 'pcs',
+          ratePaise: 475000,
+          discountMode: 'percent',
+          discountValue: 0,
+          gstRate: 5,
+        },
+      ],
       totals: {
-        taxableTotalPaise: 100000,
-        cgstTotalPaise: 9000,
-        sgstTotalPaise: 9000,
+        taxMode: 'intra',
+        taxableTotalPaise: 475000,
+        cgstTotalPaise: 11875,
+        sgstTotalPaise: 11875,
         igstTotalPaise: 0,
         roundOffPaise: 0,
-        grandTotalPaise: 118000,
-        lines: [{ taxablePaise: 100000 }],
+        grandTotalPaise: 498750,
+        lines: [
+          {
+            taxablePaise: 475000,
+            cgstPaise: 11875,
+            sgstPaise: 11875,
+            igstPaise: 0,
+            effectiveGstRate: 5,
+          },
+        ],
       },
-      notes: 'Thank you for your business',
+      notes: '',
+    },
+    ledgerNames: {
+      salesByRate: { '5': 'Local Sales @ 5%' },
+      outputCgstByRate: { '5': 'Output CGST @ 2.50%' },
+      outputSgstByRate: { '5': 'Output SGST @ 2.50%' },
+      roundOffLedger: 'Rounded Off',
     },
   });
   assert.ok(xml.includes('OBJVIEW="Invoice Voucher View"'));
-  assert.ok(xml.includes('<AMOUNT>-1180.00</AMOUNT>')); // Party Debit
-  assert.ok(xml.includes('<AMOUNT>90.00</AMOUNT>')); // CGST/SGST Credit
-  assert.ok(xml.includes('<LEDGERNAME>Output CGST</LEDGERNAME>'));
+  assert.ok(xml.includes('<AMOUNT>-4987.50</AMOUNT>')); // Party Debit
+  assert.ok(xml.includes('<AMOUNT>118.75</AMOUNT>')); // CGST/SGST Credit
+  assert.ok(xml.includes('<LEDGERNAME>Output CGST @ 2.50%</LEDGERNAME>'));
+  assert.ok(xml.includes('<LEDGERNAME>Output SGST @ 2.50%</LEDGERNAME>'));
+  assert.ok(xml.includes('<LEDGERNAME>Local Sales @ 5%</LEDGERNAME>'));
+});
+
+test('computeNextVoucherNumber increments INV/0257/26-27 to INV/0258/26-27', () => {
+  const next = computeNextVoucherNumber(
+    [
+      { type: 'sale', voucherNumber: 'INV/0255/26-27' },
+      { type: 'sale', voucherNumber: 'INV/0257/26-27' },
+      { type: 'sale', voucherNumber: 'INV/0256/26-27' },
+    ],
+    'sale',
+  );
+  assert.equal(next.prefix, 'INV/');
+  assert.equal(next.suffix, '/26-27');
+  assert.equal(next.nextSeq, 258);
+  assert.equal(next.nextNumber, 'INV/0258/26-27');
 });
 
 test('parseCompaniesXml, parseLedgersXml, and parseStockItemsXml parse single & array nodes', () => {

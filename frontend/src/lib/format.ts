@@ -73,9 +73,9 @@ export function addDaysISO(isoDate: string, days: number): string {
   return `${ry}-${rm}-${rd}`;
 }
 
-export function formatVoucherNumber(prefix: string, sequence: number): string {
+export function formatVoucherNumber(prefix: string, sequence: number, suffix = ''): string {
   const padded = String(sequence).padStart(4, '0');
-  return `${prefix}${padded}`;
+  return `${prefix}${padded}${suffix}`;
 }
 
 export function getPaidPaise(voucher: Voucher): number {
