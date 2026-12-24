@@ -9,6 +9,8 @@ export interface TallyCompanyInfo {
   phone?: string;
   email?: string;
   address?: string;
+  startingFrom?: string;
+  booksFrom?: string;
 }
 
 export interface BackendSettings {
@@ -60,6 +62,13 @@ export interface CloudProviderStatus {
   oneDrive: { configured: boolean; hasClientId: boolean; folderPath: string; docsNote: string };
 }
 
+export interface TallyCompanyOnDiskInfo {
+  name: string;
+  companyNumber: string;
+  startingFrom?: string;
+  endingAt?: string;
+}
+
 export interface BackendStatusResponse {
   ok: boolean;
   connected: boolean;
@@ -67,6 +76,7 @@ export interface BackendStatusResponse {
   error?: string;
   activeCompany: TallyCompanyInfo | null;
   companies: TallyCompanyInfo[];
+  companiesOnDisk?: TallyCompanyOnDiskInfo[];
   pendingSyncCount: number;
   lastSyncedAt: string | null;
   settings: BackendSettings;
@@ -298,22 +308,17 @@ export const tallyApi = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ fromDate }),
-      signal: AbortSignal.timeout(60000),
+      signal: AbortSignal.timeout(90000),
     });
     if (!response.ok) {
       const errData = (await response.json().catch(() => ({}))) as { error?: string };
-      throw new Error(errData.error || `Tally XML export failed (${response.status})`);
+      throw new Error(errData.error || `Tally backup failed (${response.status})`);
     }
     const blob = await response.blob();
     const disposition = response.headers.get('Content-Disposition') || '';
     const match = /filename="([^"]+)"/.exec(disposition);
-    const filename = match?.[1] || `TallyXML_Backup_${new Date().toISOString().slice(0, 10)}.zip`;
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
+    const filename = match?.[1] || `TallyBackup_AllCompanies_${new Date().toISOString().slice(0, 10)}.zip`;
+    await saveBlobWithPicker(blob, filename, 'application/zip', '.zip', 'ZIP Backup');
     return filename;
   },
 

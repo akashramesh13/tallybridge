@@ -11,12 +11,14 @@ import {
   buildCreateVoucherXml,
   buildExportAllMastersXml,
   buildExportVouchersXml,
+  buildGetCompaniesOnDiskXml,
   buildGetCompaniesXml,
   buildGetLedgersXml,
   buildGetStockItemsXml,
   buildGetVoucherDetailXml,
   buildGetVouchersXml,
   computeNextVoucherNumber,
+  parseCompaniesOnDiskXml,
   parseCompaniesXml,
   parseLedgersXml,
   parseStockItemsXml,
@@ -94,11 +96,24 @@ app.get('/api/status', async (req, res) => {
       timeoutMs: Math.min(opts.timeoutMs, 4000),
     });
     const companies = parseCompaniesXml(rawXml);
+
+    let companiesOnDisk = [];
+    try {
+      const diskXml = await postToTally(buildGetCompaniesOnDiskXml(), {
+        tallyUrl: opts.tallyUrl,
+        timeoutMs: Math.min(opts.timeoutMs, 4000),
+      });
+      companiesOnDisk = parseCompaniesOnDiskXml(diskXml);
+    } catch {
+      companiesOnDisk = [];
+    }
+
     const activeCompany =
       companies.find((c) => c.name === opts.companyName) || companies[0] || null;
 
     store.update((s) => {
       s.cache.companies = companies;
+      s.cache.companiesOnDisk = companiesOnDisk;
       if (activeCompany && !s.settings.companyName) {
         s.settings.companyName = activeCompany.name;
       }
@@ -111,6 +126,7 @@ app.get('/api/status', async (req, res) => {
       tallyUrl: opts.tallyUrl,
       activeCompany,
       companies,
+      companiesOnDisk,
       pendingSyncCount: pendingCount,
       lastSyncedAt: state.cache.lastSyncedAt,
       settings: state.settings,
@@ -124,6 +140,7 @@ app.get('/api/status', async (req, res) => {
       error: err instanceof Error ? err.message : 'Unable to reach Tally HTTP Gateway.',
       activeCompany: null,
       companies: state.cache.companies,
+      companiesOnDisk: state.cache.companiesOnDisk || [],
       pendingSyncCount: pendingCount,
       lastSyncedAt: state.cache.lastSyncedAt,
       settings: state.settings,
@@ -706,7 +723,13 @@ app.post('/api/backups/run', async (req, res) => {
   }
 });
 
-/* ---------- 7b. Official Tally XML Export (via Port 9000 — streams ZIP directly) ---------- */
+/* ---------- 7b. Local Backup — Export ALL Open Companies from Tally XML (Port 9000) ---------- */
+
+function backupTimestamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}_${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
+}
 
 app.post('/api/backups/tally-export', async (req, res) => {
   const opts = getTallyOptions(req);
@@ -715,18 +738,20 @@ app.post('/api/backups/tally-export', async (req, res) => {
   const toDate = typeof body.toDate === 'string' ? body.toDate : '';
 
   try {
-    const mastersXml = await postToTally(
-      buildExportAllMastersXml({ companyName: opts.companyName }),
-      { ...opts, timeoutMs: 30000 },
-    );
-    const vouchersXml = await postToTally(
-      buildExportVouchersXml({ companyName: opts.companyName, fromDate, toDate }),
-      { ...opts, timeoutMs: 45000 },
-    );
+    const rawCompanies = await postToTally(buildGetCompaniesXml(), { ...opts, timeoutMs: 10000 });
+    const openCompanies = parseCompaniesXml(rawCompanies);
+    const targetCompanies = openCompanies.length > 0 ? openCompanies : [{ name: opts.companyName }];
 
-    const safeCompany = (opts.companyName || 'TallyCompany').replace(/[^a-zA-Z0-9-_]+/g, '_').slice(0, 32);
-    const dateStamp = new Date().toISOString().slice(0, 10);
-    const zipName = `TallyXML_Backup_${safeCompany}_${dateStamp}.zip`;
+    let companiesOnDisk = [];
+    try {
+      const diskXml = await postToTally(buildGetCompaniesOnDiskXml(), { ...opts, timeoutMs: 8000 });
+      companiesOnDisk = parseCompaniesOnDiskXml(diskXml);
+    } catch {
+      companiesOnDisk = [];
+    }
+
+    const stamp = backupTimestamp();
+    const zipName = `TallyBackup_AllCompanies_${stamp}.zip`;
 
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${zipName}"`);
@@ -734,12 +759,44 @@ app.post('/api/backups/tally-export', async (req, res) => {
     const archive = archiver('zip', { zlib: { level: 6 } });
     archive.on('error', () => {
       if (!res.headersSent) {
-        sendError(res, 500, 'Failed to build Tally XML backup archive.');
+        sendError(res, 500, 'Failed to build Tally backup archive.');
       }
     });
     archive.pipe(res);
-    archive.append(mastersXml, { name: 'Masters.xml' });
-    archive.append(vouchersXml, { name: 'Vouchers.xml' });
+
+    const exportedList = [];
+    for (const cmp of targetCompanies) {
+      if (!cmp?.name) continue;
+      const folder = cmp.name.replace(/[^a-zA-Z0-9-_]+/g, '_').slice(0, 48) || 'Company';
+      const mastersXml = await postToTally(
+        buildExportAllMastersXml({ companyName: cmp.name }),
+        { ...opts, timeoutMs: 30000 },
+      );
+      const vouchersXml = await postToTally(
+        buildExportVouchersXml({ companyName: cmp.name, fromDate, toDate }),
+        { ...opts, timeoutMs: 45000 },
+      );
+      archive.append(mastersXml, { name: `${folder}/Masters.xml` });
+      archive.append(vouchersXml, { name: `${folder}/Vouchers.xml` });
+      exportedList.push({ name: cmp.name, folder });
+    }
+
+    archive.append(
+      JSON.stringify(
+        {
+          exportedAt: new Date().toISOString(),
+          fromDate,
+          toDate: toDate || 'latest',
+          exportedOpenCompanies: exportedList,
+          allCompaniesOnDisk: companiesOnDisk,
+          note: 'Closed companies on disk cannot be exported via Tally XML port 9000 — use Local Data Folder (.900) backup to include closed companies too.',
+        },
+        null,
+        2,
+      ),
+      { name: 'backup-manifest.json' },
+    );
+
     await archive.finalize();
   } catch (err) {
     sendError(res, 503, err instanceof Error ? err.message : 'Tally XML export failed.');

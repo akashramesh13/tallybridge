@@ -27,6 +27,7 @@ const xmlParser = new XMLParser({
   isArray: (tagName) =>
     [
       'COMPANY',
+      'COMPANYONDISK',
       'LEDGER',
       'STOCKITEM',
       'VOUCHER',
@@ -331,6 +332,49 @@ export function parseCompaniesXml(rawXml) {
       booksFrom: fromTallyDate(textValue(c?.BOOKSFROM)),
     }))
     .filter((c) => Boolean(c.name));
+}
+
+/** 1b. List ALL companies on Tally's disk (both open and closed). */
+export function buildGetCompaniesOnDiskXml() {
+  return `<ENVELOPE>
+  <HEADER>
+    <VERSION>1</VERSION>
+    <TALLYREQUEST>Export</TALLYREQUEST>
+    <TYPE>Collection</TYPE>
+    <ID>TallyBridgeCompaniesOnDisk</ID>
+  </HEADER>
+  <BODY>
+    <DESC>
+      <STATICVARIABLES>
+        <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+      </STATICVARIABLES>
+      <TDL>
+        <TDLMESSAGE>
+          <COLLECTION NAME="TallyBridgeCompaniesOnDisk">
+            <TYPE>CompanyOnDisk</TYPE>
+            <NATIVEMETHOD>NAME</NATIVEMETHOD>
+            <NATIVEMETHOD>COMPANYNUMBER</NATIVEMETHOD>
+            <NATIVEMETHOD>STARTINGFROM</NATIVEMETHOD>
+            <NATIVEMETHOD>ENDINGAT</NATIVEMETHOD>
+          </COLLECTION>
+        </TDLMESSAGE>
+      </TDL>
+    </DESC>
+  </BODY>
+</ENVELOPE>`;
+}
+
+export function parseCompaniesOnDiskXml(rawXml) {
+  const parsed = parseXmlResponse(rawXml);
+  const items = toArray(parsed?.ENVELOPE?.BODY?.DATA?.COLLECTION?.COMPANYONDISK);
+  return items
+    .map((c) => ({
+      name: textValue(c?.NAME),
+      companyNumber: textValue(c?.COMPANYNUMBER),
+      startingFrom: fromTallyDate(textValue(c?.STARTINGFROM)),
+      endingAt: fromTallyDate(textValue(c?.ENDINGAT)),
+    }))
+    .filter((c) => Boolean(c.name || c.companyNumber));
 }
 
 /** 2. Fetch Ledgers (Sundry Debtors / Sundry Creditors / Duties & Taxes / Bank / All). */

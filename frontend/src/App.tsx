@@ -14,9 +14,9 @@ import { getStateByCode } from './data/indianStates';
 import {
   tallyApi,
   type BackendSettings,
-  type CloudProviderStatus,
   type SyncQueueItem,
   type TallyCompanyInfo,
+  type TallyCompanyOnDiskInfo,
   type TallyVoucherDetailDTO,
   type TallyVoucherDTO,
 } from './lib/api';
@@ -85,11 +85,11 @@ export default function App() {
   const [backendReachable, setBackendReachable] = useState(true);
   const [activeCompanyName, setActiveCompanyName] = useState<string | null>(null);
   const [companies, setCompanies] = useState<TallyCompanyInfo[]>([]);
+  const [companiesOnDisk, setCompaniesOnDisk] = useState<TallyCompanyOnDiskInfo[]>([]);
   const [backendSettings, setBackendSettings] = useState<BackendSettings | null>(null);
   const autoSyncedRef = useRef(false);
   const wasConnectedRef = useRef(false);
   const syncInFlightRef = useRef(false);
-  const [cloudProviders, setCloudProviders] = useState<CloudProviderStatus | null>(null);
   const [syncQueue, setSyncQueue] = useState<SyncQueueItem[]>([]);
   const [checkingStatus, setCheckingStatus] = useState(false);
   const [retryingSync, setRetryingSync] = useState(false);
@@ -291,9 +291,9 @@ export default function App() {
       setBackendReachable(true);
       setTallyConnected(statusRes.connected);
       setCompanies(statusRes.companies);
+      setCompaniesOnDisk(statusRes.companiesOnDisk ?? []);
       setActiveCompanyName(statusRes.activeCompany?.name ?? null);
       setBackendSettings(statusRes.settings);
-      setCloudProviders(statusRes.cloudProviders);
       setSyncQueue(queueRes.queue);
 
       if (!statusRes.connected) {
@@ -987,7 +987,7 @@ export default function App() {
             </div>
           </div>
 
-          {/* Always-visible Company Switcher */}
+          {/* Always-visible Company Switcher (Open + Closed on Disk) */}
           <div>
             <label htmlFor="sidebar-company" className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
               Active Company
@@ -996,22 +996,32 @@ export default function App() {
               id="sidebar-company"
               value={activeCompanyName || backendSettings?.companyName || ''}
               onChange={(e) => void handleSwitchCompany(e.target.value)}
-              disabled={companies.length === 0}
-              className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800 disabled:opacity-70"
+              className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800"
             >
-              {companies.length > 0 ? (
-                companies.map((c) => (
-                  <option key={c.name} value={c.name}>
-                    {c.name}
-                  </option>
-                ))
-              ) : (
-                <option value="">{activeCompanyName || appState.business.name}</option>
+              <optgroup label={`Open in Tally (${companies.length})`}>
+                {companies.length > 0 ? (
+                  companies.map((c) => (
+                    <option key={`open-${c.name}`} value={c.name}>
+                      {c.name}
+                    </option>
+                  ))
+                ) : (
+                  <option value="">{activeCompanyName || appState.business.name}</option>
+                )}
+              </optgroup>
+              {companiesOnDisk.length > 0 && (
+                <optgroup label={`On Disk — open in Tally to use (${companiesOnDisk.length})`}>
+                  {companiesOnDisk.map((c) => (
+                    <option key={`disk-${c.companyNumber}`} value={c.name} disabled>
+                      #{c.companyNumber} {c.name} ({c.startingFrom?.slice(0, 4) || ''})
+                    </option>
+                  ))}
+                </optgroup>
               )}
             </select>
-            {companies.length === 1 && (
-              <p className="text-[10px] text-slate-400 mt-1">
-                1 company open in TallyPrime
+            {companiesOnDisk.length > companies.length && (
+              <p className="text-[10px] text-slate-500 mt-1 leading-snug">
+                {companiesOnDisk.length} on disk · open others in TallyPrime to switch
               </p>
             )}
           </div>
@@ -1293,14 +1303,15 @@ export default function App() {
 
           {activeView === 'backups' && (
             <BackupsView
-              appState={appState}
               backendSettings={backendSettings}
-              cloudProviders={cloudProviders}
+              companies={companies}
+              companiesOnDisk={companiesOnDisk}
+              tallyConnected={tallyConnected}
               onRunBackup={async (payload) => {
                 try {
                   const res = await tallyApi.runBackup({
                     ...payload,
-                    companyName: appState.business.name,
+                    companyName: 'ALL',
                     frontendSnapshot: appState,
                   });
                   setBackendSettings((prev) => (prev ? { ...prev, backup: res.backup } : prev));
@@ -1318,28 +1329,9 @@ export default function App() {
               onExportTallyXml={async () => {
                 try {
                   const filename = await tallyApi.downloadTallyXmlBackup();
-                  notify('success', `Downloaded official Tally XML backup: ${filename}`);
+                  notify('success', `Saved backup of all open companies: ${filename}`);
                 } catch (err) {
-                  notify('error', err instanceof Error ? err.message : 'Tally XML export failed.');
-                }
-              }}
-              onSaveReminder={async (enabled, time, tallyDataPath, cloudFolderPath) => {
-                try {
-                  const res = await tallyApi.saveSettings({
-                    backup: {
-                      tallyDataPath,
-                      cloudFolderPath,
-                      dailyReminderEnabled: enabled,
-                      dailyReminderTime: time,
-                      lastBackupAt: backendSettings?.backup.lastBackupAt ?? null,
-                      lastBackupFile: backendSettings?.backup.lastBackupFile ?? null,
-                      history: backendSettings?.backup.history ?? [],
-                    },
-                  });
-                  setBackendSettings(res.settings);
-                  notify('success', 'Backup schedule saved.');
-                } catch (err) {
-                  notify('error', err instanceof Error ? err.message : 'Could not save schedule.');
+                  notify('error', err instanceof Error ? err.message : 'Tally backup failed.');
                 }
               }}
               onDownloadLocalJson={handleDownloadBrowserSnapshot}
