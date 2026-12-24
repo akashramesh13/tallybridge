@@ -255,7 +255,7 @@ export const tallyApi = {
       body: JSON.stringify(payload),
     }),
 
-  getVouchers: (fromDate?: string, toDate?: string) =>
+  getVouchers: (fromDate?: string, toDate?: string, forceRefresh = false) =>
     apiRequest<{
       ok: boolean;
       source: 'tally' | 'cache';
@@ -267,6 +267,7 @@ export const tallyApi = {
       `/api/vouchers?${new URLSearchParams({
         ...(fromDate ? { fromDate } : {}),
         ...(toDate ? { toDate } : {}),
+        ...(forceRefresh ? { refresh: '1' } : {}),
       }).toString()}`,
       {
         signal: AbortSignal.timeout(25000),

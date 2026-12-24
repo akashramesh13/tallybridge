@@ -368,21 +368,47 @@ app.post('/api/stock-items', async (req, res) => {
   }
 });
 
-/* ---------- 5. Vouchers (Sales & Purchases) ---------- */
+/* ---------- 5. Vouchers (Sales & Purchases) with single-flight coalescing & fast cache ---------- */
+const voucherInFlight = new Map();
+const VOUCHER_CACHE_TTL_MS = 60_000;
+let lastVoucherFetchAt = 0;
 
 app.get('/api/vouchers', async (req, res) => {
   const opts = getTallyOptions(req);
   const fromDate = typeof req.query.fromDate === 'string' && req.query.fromDate ? req.query.fromDate : getDefaultFromDate();
   const toDate = typeof req.query.toDate === 'string' ? req.query.toDate : '';
+  const forceRefresh = req.query.refresh === '1';
 
+  const cached = store.read().cache.vouchers;
+  const cacheIsFresh = !forceRefresh && !toDate && cached.length > 0 && Date.now() - lastVoucherFetchAt < VOUCHER_CACHE_TTL_MS;
+  if (cacheIsFresh) {
+    res.json({
+      ok: true,
+      source: 'cache',
+      vouchers: cached,
+      nextSale: computeNextVoucherNumber(cached, 'sale'),
+      nextPurchase: computeNextVoucherNumber(cached, 'purchase'),
+    });
+    return;
+  }
+
+  const flightKey = `${opts.companyName}|${fromDate}|${toDate}`;
   try {
-    const rawXml = await postToTally(
-      buildGetVouchersXml({ companyName: opts.companyName, fromDate, toDate }),
-      opts,
-    );
-    const vouchers = parseVouchersXml(rawXml);
+    let promise = voucherInFlight.get(flightKey);
+    if (!promise) {
+      promise = postToTally(
+        buildGetVouchersXml({ companyName: opts.companyName, fromDate, toDate }),
+        opts,
+      )
+        .then((rawXml) => parseVouchersXml(rawXml))
+        .finally(() => voucherInFlight.delete(flightKey));
+      voucherInFlight.set(flightKey, promise);
+    }
+
+    const vouchers = await promise;
     const nextSale = computeNextVoucherNumber(vouchers, 'sale');
     const nextPurchase = computeNextVoucherNumber(vouchers, 'purchase');
+    lastVoucherFetchAt = Date.now();
 
     store.update((s) => {
       s.cache.vouchers = vouchers;
@@ -391,14 +417,14 @@ app.get('/api/vouchers', async (req, res) => {
     });
     res.json({ ok: true, source: 'tally', vouchers, nextSale, nextPurchase });
   } catch (err) {
-    const cached = store.read().cache.vouchers;
+    const fallback = store.read().cache.vouchers;
     res.json({
       ok: true,
       source: 'cache',
       warning: err instanceof Error ? err.message : 'Showing cached vouchers while Tally is offline.',
-      vouchers: cached,
-      nextSale: computeNextVoucherNumber(cached, 'sale'),
-      nextPurchase: computeNextVoucherNumber(cached, 'purchase'),
+      vouchers: fallback,
+      nextSale: computeNextVoucherNumber(fallback, 'sale'),
+      nextPurchase: computeNextVoucherNumber(fallback, 'purchase'),
     });
   }
 });

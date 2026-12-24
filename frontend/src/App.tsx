@@ -402,7 +402,7 @@ export default function App() {
     setLoadingTallyVouchers(true);
     try {
       const fromDate = addDaysISO(todayISO(), -daysBack);
-      const res = await tallyApi.getVouchers(fromDate);
+      const res = await tallyApi.getVouchers(fromDate, undefined, true);
       setTallyVouchers(res.vouchers);
       notify('success', `Loaded ${res.vouchers.length} bill(s) from Tally (last ${daysBack} days).`);
     } catch (err) {

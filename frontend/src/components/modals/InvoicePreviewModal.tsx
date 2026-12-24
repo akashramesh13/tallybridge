@@ -34,6 +34,7 @@ export function InvoicePreviewModal({
   onClose,
   onNotify,
 }: InvoicePreviewModalProps) {
+  // ALL hooks MUST be called unconditionally before any early return (Rules of Hooks).
   const [format, setFormat] = useState<PrintFormat>('a4');
   const [templateStyle, setTemplateStyle] = useState<InvoiceTemplateStyle>(
     business.defaultTemplateStyle ?? 'classic',
@@ -43,6 +44,47 @@ export function InvoicePreviewModal({
   const [downloading, setDownloading] = useState(false);
   const [savingServer, setSavingServer] = useState(false);
   const [sharingWa, setSharingWa] = useState(false);
+
+  const handlePrintClassic = useCallback(
+    (forceClassic = false) => {
+      const prevStyle = templateStyle;
+      if (forceClassic && prevStyle !== 'classic') {
+        setTemplateStyle('classic');
+      }
+      const trigger = () => {
+        document.body.classList.add('printing-sheet');
+        const cleanup = () => {
+          document.body.classList.remove('printing-sheet');
+          window.removeEventListener('afterprint', cleanup);
+          if (forceClassic && prevStyle !== 'classic') {
+            setTemplateStyle(prevStyle);
+          }
+        };
+        window.addEventListener('afterprint', cleanup);
+        window.print();
+        setTimeout(cleanup, 2500);
+      };
+      if (forceClassic && prevStyle !== 'classic') {
+        setTimeout(trigger, 60);
+      } else {
+        trigger();
+      }
+    },
+    [templateStyle],
+  );
+
+  // Intercept Ctrl+P / Cmd+P so browser printing prints ONLY the Classic Tally invoice sheet
+  useEffect(() => {
+    if (!voucher) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        handlePrintClassic(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [voucher, handlePrintClassic]);
 
   if (!voucher) return null;
 
@@ -111,7 +153,6 @@ export function InvoicePreviewModal({
       });
       const pdfFile = new File([blob], filename, { type: 'application/pdf' });
 
-      // If browser supports native file sharing (phones, macOS Safari, Chrome 124+), attach PDF directly!
       if (
         typeof navigator !== 'undefined' &&
         typeof navigator.canShare === 'function' &&
@@ -125,7 +166,6 @@ export function InvoicePreviewModal({
         return;
       }
 
-      // Desktop fallback: download PDF + copy summary + open WhatsApp Web straight to customer's chat
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -149,54 +189,11 @@ export function InvoicePreviewModal({
         `Downloaded ${filename} and opened WhatsApp Web. Browsers cannot auto-attach files to WhatsApp Web — drag ${filename} from your Downloads bar into the chat!`,
       );
     } catch (err) {
-      // Ignore user cancel in native share sheet
       if (err instanceof Error && err.name === 'AbortError') return;
       onNotify('error', 'Could not prepare PDF for WhatsApp.');
     } finally {
       setSharingWa(false);
     }
-  }
-
-  const handlePrintClassic = useCallback((forceClassic = false) => {
-    const prevStyle = templateStyle;
-    if (forceClassic && prevStyle !== 'classic') {
-      setTemplateStyle('classic');
-    }
-    const trigger = () => {
-      document.body.classList.add('printing-sheet');
-      const cleanup = () => {
-        document.body.classList.remove('printing-sheet');
-        window.removeEventListener('afterprint', cleanup);
-        if (forceClassic && prevStyle !== 'classic') {
-          setTemplateStyle(prevStyle);
-        }
-      };
-      window.addEventListener('afterprint', cleanup);
-      window.print();
-      setTimeout(cleanup, 2500);
-    };
-    if (forceClassic && prevStyle !== 'classic') {
-      setTimeout(trigger, 60);
-    } else {
-      trigger();
-    }
-  }, [templateStyle]);
-
-  // Intercept Ctrl+P / Cmd+P so browser printing prints ONLY the Classic Tally invoice sheet
-  useEffect(() => {
-    if (!voucher) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
-        e.preventDefault();
-        handlePrintClassic(true);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [voucher, handlePrintClassic]);
-
-  function handlePrint() {
-    handlePrintClassic(false);
   }
 
   async function handleCopySummary() {
@@ -213,12 +210,11 @@ export function InvoicePreviewModal({
       open={Boolean(voucher)}
       onClose={onClose}
       title={`${voucher.type === 'sale' ? 'Invoice Preview' : 'Purchase Voucher'} — ${voucher.voucherNumber}`}
-      subtitle="Switch between Classic Tally and Modern layouts, download or save PDF to the server laptop, print, or send via WhatsApp."
+      subtitle="Switch between Classic Tally and Modern layouts, save PDF to a folder, print (Ctrl/Cmd+P), or send via WhatsApp."
       wide
     >
       <div className="no-print sticky top-0 z-10 bg-slate-50 border-b border-slate-200 px-5 py-3 flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          {/* Classic vs Modern Style Toggle */}
           <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5">
             {(
               [
@@ -241,7 +237,6 @@ export function InvoicePreviewModal({
             ))}
           </div>
 
-          {/* Paper size */}
           <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5">
             {(
               [
@@ -294,7 +289,7 @@ export function InvoicePreviewModal({
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={handleCopySummary}
+            onClick={() => void handleCopySummary()}
             title="Copy summary text"
             className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-semibold rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 cursor-pointer"
           >
@@ -335,7 +330,7 @@ export function InvoicePreviewModal({
 
           <button
             type="button"
-            onClick={handlePrint}
+            onClick={() => handlePrintClassic(false)}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-brand-600 hover:bg-brand-700 text-white cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
