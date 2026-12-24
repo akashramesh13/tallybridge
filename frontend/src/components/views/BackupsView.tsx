@@ -23,6 +23,7 @@ interface BackupsViewProps {
     uploadToGoogleDrive: boolean;
     uploadToOneDrive: boolean;
   }) => Promise<void>;
+  onExportTallyXml: () => Promise<void>;
   onSaveReminder: (enabled: boolean, time: string, tallyDataPath: string, cloudFolderPath: string) => Promise<void>;
   onDownloadLocalJson: () => void;
 }
@@ -38,6 +39,7 @@ export function BackupsView({
   backendSettings,
   cloudProviders,
   onRunBackup,
+  onExportTallyXml,
   onSaveReminder,
   onDownloadLocalJson,
 }: BackupsViewProps) {
@@ -56,6 +58,7 @@ export function BackupsView({
   const [uploadGoogle, setUploadGoogle] = useState(false);
   const [uploadOneDrive, setUploadOneDrive] = useState(false);
   const [running, setRunning] = useState(false);
+  const [exportingXml, setExportingXml] = useState(false);
 
   useEffect(() => {
     if (!backendSettings) return;
@@ -93,14 +96,32 @@ export function BackupsView({
             Keep a timestamped ZIP of your Tally Data (`.900` files) plus JSON/CSV reports in Google Drive or OneDrive.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onDownloadLocalJson}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-        >
-          <Download className="w-4 h-4" />
-          Download Browser Snapshot
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={exportingXml}
+            onClick={async () => {
+              setExportingXml(true);
+              try {
+                await onExportTallyXml();
+              } finally {
+                setExportingXml(false);
+              }
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 disabled:opacity-50 text-white text-sm font-bold cursor-pointer"
+          >
+            <Download className="w-4 h-4" />
+            {exportingXml ? 'Exporting from Tally…' : 'Export Tally XML Backup (ZIP)'}
+          </button>
+          <button
+            type="button"
+            onClick={onDownloadLocalJson}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <Download className="w-4 h-4" />
+            Download Browser Snapshot
+          </button>
+        </div>
       </div>
 
       {/* Option 1: One-Click Local Cloud Folder Backup */}

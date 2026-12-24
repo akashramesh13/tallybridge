@@ -46,6 +46,8 @@ interface InvoiceComposerProps {
   tallyConnected: boolean;
   initialPartyId?: string | null;
   draftFromVoucher?: Voucher | null;
+  editingVoucher?: Voucher | null;
+  onCancelEdit?: () => void;
   onSwitchMode: (mode: VoucherType) => void;
   onRequestAddParty: (role: 'customer' | 'supplier', initialName: string) => void;
   onRequestAddProduct: (initialName: string, targetLineId: string) => void;
@@ -53,11 +55,14 @@ interface InvoiceComposerProps {
   onConsumeLastCreatedParty: () => void;
   lastCreatedProduct: { product: Product; lineId: string } | null;
   onConsumeLastCreatedProduct: () => void;
-  onSaveVoucher: (voucher: Voucher, options: { openPreview: boolean }) => Promise<{ ok: boolean; error?: string }>;
+  onSaveVoucher: (
+    voucher: Voucher,
+    options: { openPreview: boolean; action: 'Create' | 'Alter' },
+  ) => Promise<{ ok: boolean; error?: string }>;
   onPreviewDraft: (voucher: Voucher) => void;
 }
 
-function emptyLine(): LineItemDraft {
+function emptyLine(defaultGstRate: GstRate = 0, defaultTreatment: TaxTreatment = 'taxable'): LineItemDraft {
   return {
     id: createId('li'),
     productId: null,
@@ -68,11 +73,42 @@ function emptyLine(): LineItemDraft {
     ratePaise: 0,
     discountMode: 'percent',
     discountValue: 0,
-    gstRate: 5,
-    taxTreatment: 'taxable',
+    gstRate: defaultGstRate,
+    taxTreatment: defaultTreatment,
     taxInclusive: false,
   };
 }
+
+type TaxMethodPreset =
+  | 'per_item'
+  | 'local_5'
+  | 'local_12'
+  | 'local_18'
+  | 'local_28'
+  | 'inter_5'
+  | 'inter_12'
+  | 'inter_18'
+  | 'inter_28'
+  | 'exempt';
+
+const TAX_METHOD_OPTIONS: Array<{
+  value: TaxMethodPreset;
+  label: string;
+  mode: TaxMode | null;
+  rate: GstRate;
+  treatment: TaxTreatment;
+}> = [
+  { value: 'per_item', label: 'Auto (Choose per item / state)', mode: null, rate: 0, treatment: 'taxable' },
+  { value: 'local_5', label: 'Local GST 5% (CGST 2.5% + SGST 2.5%)', mode: 'intra', rate: 5, treatment: 'taxable' },
+  { value: 'local_12', label: 'Local GST 12% (CGST 6% + SGST 6%)', mode: 'intra', rate: 12, treatment: 'taxable' },
+  { value: 'local_18', label: 'Local GST 18% (CGST 9% + SGST 9%)', mode: 'intra', rate: 18, treatment: 'taxable' },
+  { value: 'local_28', label: 'Local GST 28% (CGST 14% + SGST 14%)', mode: 'intra', rate: 28, treatment: 'taxable' },
+  { value: 'inter_5', label: 'Interstate IGST 5%', mode: 'inter', rate: 5, treatment: 'taxable' },
+  { value: 'inter_12', label: 'Interstate IGST 12%', mode: 'inter', rate: 12, treatment: 'taxable' },
+  { value: 'inter_18', label: 'Interstate IGST 18%', mode: 'inter', rate: 18, treatment: 'taxable' },
+  { value: 'inter_28', label: 'Interstate IGST 28%', mode: 'inter', rate: 28, treatment: 'taxable' },
+  { value: 'exempt', label: 'Exempt / No Tax (0%)', mode: null, rate: 0, treatment: 'exempt' },
+];
 
 export function InvoiceComposer({
   mode,
@@ -82,6 +118,8 @@ export function InvoiceComposer({
   tallyConnected,
   initialPartyId = null,
   draftFromVoucher = null,
+  editingVoucher = null,
+  onCancelEdit,
   onSwitchMode,
   onRequestAddParty,
   onRequestAddProduct,
@@ -108,9 +146,11 @@ export function InvoiceComposer({
   const [patientDetails, setPatientDetails] = useState('');
   const [date, setDate] = useState(todayISO());
   const [dueDate, setDueDate] = useState(addDaysISO(todayISO(), business.defaultDueDays));
+  const [showDueDate, setShowDueDate] = useState(false);
   const [partyId, setPartyId] = useState<string>(initialPartyId ?? '');
   const [placeOfSupply, setPlaceOfSupply] = useState(business.stateCode);
   const [taxModeOverride, setTaxModeOverride] = useState<TaxMode | null>(null);
+  const [taxMethod, setTaxMethod] = useState<TaxMethodPreset>('per_item');
   const [reverseCharge, setReverseCharge] = useState(false);
   const [roundOffEnabled, setRoundOffEnabled] = useState(false);
   const [items, setItems] = useState<LineItemDraft[]>([emptyLine()]);
@@ -124,8 +164,29 @@ export function InvoiceComposer({
   const [saving, setSaving] = useState(false);
   const [inlineError, setInlineError] = useState<string | null>(null);
 
-  // Reset voucher number & defaults when mode changes
+  // Populate fields when editing an existing voucher
   useEffect(() => {
+    if (!editingVoucher) return;
+    setVoucherNumber(editingVoucher.voucherNumber);
+    setDate(editingVoucher.date);
+    setDueDate(editingVoucher.dueDate);
+    setPartyId(editingVoucher.partyId);
+    setPlaceOfSupply(editingVoucher.placeOfSupplyStateCode);
+    setTaxModeOverride(editingVoucher.taxModeOverride);
+    setReverseCharge(editingVoucher.reverseCharge);
+    setRoundOffEnabled(editingVoucher.roundOffEnabled);
+    setItems(editingVoucher.items.map((item) => ({ ...item })));
+    setPatientDetails(editingVoucher.patientDetails ?? '');
+    setDcNo(editingVoucher.dcNo ?? '');
+    setPoNumber(editingVoucher.poNumber ?? '');
+    setSupplierInvoiceNumber(editingVoucher.supplierInvoiceNumber ?? '');
+    setNotes(editingVoucher.notes);
+    setTerms(editingVoucher.terms || business.defaultTerms);
+  }, [editingVoucher, business.defaultTerms]);
+
+  // Reset voucher number & defaults when mode changes (only when not editing)
+  useEffect(() => {
+    if (editingVoucher) return;
     setVoucherNumber(
       formatVoucherNumber(
         isSale ? business.invoicePrefix : business.purchasePrefix,
@@ -137,6 +198,7 @@ export function InvoiceComposer({
     setInlineError(null);
     setTaxModeOverride(null);
   }, [
+    editingVoucher,
     mode,
     isSale,
     business.invoicePrefix,
@@ -156,6 +218,9 @@ export function InvoiceComposer({
     setReverseCharge(draftFromVoucher.reverseCharge);
     setRoundOffEnabled(draftFromVoucher.roundOffEnabled);
     setItems(draftFromVoucher.items.map((item) => ({ ...item, id: createId('li') })));
+    setPatientDetails(draftFromVoucher.patientDetails ?? '');
+    setDcNo(draftFromVoucher.dcNo ?? '');
+    setPoNumber(draftFromVoucher.poNumber ?? '');
     setNotes(draftFromVoucher.notes);
     setTerms(draftFromVoucher.terms || business.defaultTerms);
     setExtraAmount(
@@ -303,7 +368,7 @@ export function InvoiceComposer({
     const isPaidNow = paymentMode !== 'credit';
 
     return {
-      id: createId('vch'),
+      id: editingVoucher?.id ?? createId('vch'),
       type: mode,
       voucherNumber: voucherNumber.trim() || 'DRAFT',
       supplierInvoiceNumber: isSale ? undefined : supplierInvoiceNumber.trim() || undefined,
@@ -332,7 +397,7 @@ export function InvoiceComposer({
       paymentReference: paymentRef.trim() || undefined,
       notes: notes.trim(),
       terms: terms.trim(),
-      payments: isPaidNow
+      payments: editingVoucher?.payments ?? (isPaidNow
         ? [
             {
               id: createId('pay'),
@@ -343,11 +408,11 @@ export function InvoiceComposer({
               note: 'Paid while creating bill',
             },
           ]
-        : [],
+        : []),
       totals: recomputed,
-      tallySyncState: 'local',
+      tallySyncState: editingVoucher?.tallySyncState ?? 'local',
       tallySyncError: null,
-      createdAt: now,
+      createdAt: editingVoucher?.createdAt ?? now,
       updatedAt: now,
     };
   }
@@ -358,7 +423,8 @@ export function InvoiceComposer({
     if (!voucher) return;
     setSaving(true);
     try {
-      const result = await onSaveVoucher(voucher, { openPreview });
+      const action = editingVoucher ? 'Alter' : 'Create';
+      const result = await onSaveVoucher(voucher, { openPreview, action });
       if (!result.ok) {
         setInlineError(result.error || 'Could not save voucher.');
         return;
@@ -378,12 +444,28 @@ export function InvoiceComposer({
     }
   }
 
-  // Ctrl+S / Cmd+S shortcut to Save & Sync
+  // Ctrl+S / Cmd+S to Save & Sync, Ctrl+P / Cmd+P to open Classic Tally Print Preview
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
         void handleSave(true);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        const draft = buildVoucherObject();
+        if (draft) {
+          onPreviewDraft(draft);
+          setTimeout(() => {
+            document.body.classList.add('printing-sheet');
+            const cleanup = () => {
+              document.body.classList.remove('printing-sheet');
+              window.removeEventListener('afterprint', cleanup);
+            };
+            window.addEventListener('afterprint', cleanup);
+            window.print();
+            setTimeout(cleanup, 2500);
+          }, 180);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -414,15 +496,43 @@ export function InvoiceComposer({
     setItems((prev) => prev.map((row) => (row.id === lineId ? { ...row, ...patch } : row)));
   }
 
+  function handleTaxMethodChange(next: TaxMethodPreset) {
+    setTaxMethod(next);
+    const preset = TAX_METHOD_OPTIONS.find((o) => o.value === next);
+    if (!preset) return;
+    setTaxModeOverride(preset.mode);
+    if (next !== 'per_item') {
+      setItems((prev) =>
+        prev.map((row) => ({
+          ...row,
+          gstRate: preset.rate,
+          taxTreatment: preset.treatment,
+        })),
+      );
+    }
+  }
+
+  function addRow() {
+    const preset = TAX_METHOD_OPTIONS.find((o) => o.value === taxMethod);
+    setItems((prev) => [
+      ...prev,
+      preset && taxMethod !== 'per_item'
+        ? emptyLine(preset.rate, preset.treatment)
+        : emptyLine(),
+    ]);
+  }
+
   function handleSelectProduct(lineId: string, product: Product) {
+    const preset = TAX_METHOD_OPTIONS.find((o) => o.value === taxMethod);
+    const usePreset = preset && taxMethod !== 'per_item';
     updateLine(lineId, {
       productId: product.id,
       name: product.name,
       hsn: product.hsn,
       unit: product.unit as UnitOfMeasure,
       ratePaise: isSale ? product.salePricePaise : product.purchasePricePaise || product.salePricePaise,
-      gstRate: product.gstRate,
-      taxTreatment: product.taxTreatment,
+      gstRate: usePreset ? preset.rate : product.gstRate,
+      taxTreatment: usePreset ? preset.treatment : product.taxTreatment,
     });
   }
 
@@ -441,6 +551,23 @@ export function InvoiceComposer({
       className="space-y-5 pb-28 lg:pb-8"
     >
       {/* Header & Mode Switch */}
+      {editingVoucher && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-sky-50 border border-sky-200 px-4 py-3 text-sm text-sky-900">
+          <span>
+            Editing bill <strong>{editingVoucher.voucherNumber}</strong> — saving will update it{' '}
+            {tallyConnected ? 'in Tally (ACTION="Alter")' : 'locally'}.
+          </span>
+          {onCancelEdit && (
+            <button
+              type="button"
+              onClick={onCancelEdit}
+              className="text-xs font-bold underline underline-offset-2 text-sky-800 hover:text-sky-950 cursor-pointer"
+            >
+              Cancel edit
+            </button>
+          )}
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="inline-flex rounded-xl bg-slate-200/70 p-1 mb-2">
@@ -609,23 +736,21 @@ export function InvoiceComposer({
                 ))}
               </select>
             </div>
-            <div>
+            <div className="col-span-2">
               <label htmlFor="vch-taxmode" className="block text-xs font-semibold text-slate-600 mb-1">
-                GST Mode
+                Tax Method (applies to Tally GST ledgers)
               </label>
               <select
                 id="vch-taxmode"
-                value={taxModeOverride ?? 'auto'}
-                onChange={(e) =>
-                  setTaxModeOverride(e.target.value === 'auto' ? null : (e.target.value as TaxMode))
-                }
-                className="field-input w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm bg-white"
+                value={taxMethod}
+                onChange={(e) => handleTaxMethodChange(e.target.value as TaxMethodPreset)}
+                className="field-input w-full rounded-lg border border-slate-300 px-2.5 py-2 text-sm bg-white font-medium"
               >
-                <option value="auto">
-                  Auto ({totals.taxMode === 'intra' ? 'CGST + SGST' : 'IGST'})
-                </option>
-                <option value="intra">Force CGST + SGST</option>
-                <option value="inter">Force IGST</option>
+                {TAX_METHOD_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
             </div>
             {!isSale ? (
@@ -684,16 +809,24 @@ export function InvoiceComposer({
                   />
                 </div>
                 <div className="col-span-2">
-                  <label htmlFor="vch-due" className="block text-xs font-semibold text-slate-600 mb-1">
-                    Payment Due Date
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={showDueDate}
+                      onChange={(e) => setShowDueDate(e.target.checked)}
+                      className="accent-brand-600"
+                    />
+                    Add optional Payment Due Date
                   </label>
-                  <input
-                    id="vch-due"
-                    type="date"
-                    value={dueDate}
-                    onChange={(e) => setDueDate(e.target.value)}
-                    className="field-input w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-                  />
+                  {showDueDate && (
+                    <input
+                      id="vch-due"
+                      type="date"
+                      value={dueDate}
+                      onChange={(e) => setDueDate(e.target.value)}
+                      className="mt-1.5 field-input w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                    />
+                  )}
                 </div>
               </>
             )}
@@ -724,7 +857,7 @@ export function InvoiceComposer({
             </label>
             <button
               type="button"
-              onClick={() => setItems((prev) => [...prev, emptyLine()])}
+              onClick={addRow}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-brand-50 hover:bg-brand-100 text-brand-700 text-xs font-bold cursor-pointer"
             >
               <Plus className="w-4 h-4" />
@@ -888,7 +1021,7 @@ export function InvoiceComposer({
         <div className="px-5 py-3 bg-slate-50/70 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
-            onClick={() => setItems((prev) => [...prev, emptyLine()])}
+            onClick={addRow}
             className="inline-flex items-center gap-1.5 text-sm font-semibold text-brand-700 hover:text-brand-800 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
@@ -1092,9 +1225,13 @@ export function InvoiceComposer({
               <Save className="w-4 h-4" />
               {saving
                 ? 'Syncing…'
-                : tallyConnected
-                  ? 'Save & Sync to Tally'
-                  : 'Save (Queue for Tally Sync)'}
+                : editingVoucher
+                  ? tallyConnected
+                    ? 'Update & Sync to Tally'
+                    : 'Save Changes'
+                  : tallyConnected
+                    ? 'Save & Sync to Tally'
+                    : 'Save (Queue for Tally Sync)'}
               <ArrowRight className="w-4 h-4" />
             </button>
 

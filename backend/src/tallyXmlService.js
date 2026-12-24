@@ -31,7 +31,10 @@ const xmlParser = new XMLParser({
       'STOCKITEM',
       'VOUCHER',
       'ALLLEDGERENTRIES.LIST',
+      'LEDGERENTRIES.LIST',
       'ALLINVENTORYENTRIES.LIST',
+      'BASICORDERTERMS',
+      'BASICBUYERADDRESS',
       'LINEERROR',
       'STOCKGROUP',
       'UNIT',
@@ -499,7 +502,7 @@ export function buildGetVouchersXml({ companyName = '', fromDate = '', toDate = 
             <NATIVEMETHOD>AMOUNT</NATIVEMETHOD>
             <FILTERS>SaleOrPurchase</FILTERS>
           </COLLECTION>
-          <SYSTEM TYPE="Formulae" NAME="SaleOrPurchase">$VoucherTypeName = "Sales" OR $VoucherTypeName = "Purchase"</SYSTEM>
+          <SYSTEM TYPE="Formulae" NAME="SaleOrPurchase">$VoucherTypeName CONTAINS "Sales" OR $VoucherTypeName CONTAINS "Purchase"</SYSTEM>
         </TDLMESSAGE>
       </TDL>
     </DESC>
@@ -527,9 +530,201 @@ export function parseVouchersXml(rawXml) {
     .filter((v) => Boolean(v.voucherNumber || v.partyName));
 }
 
-/* ============================================================================
- * XML REQUEST TEMPLATES — WRITE (IMPORT) OPERATIONS
- * ========================================================================== */
+/** 4c. Official Tally XML Export — All Masters (List of Accounts) */
+export function buildExportAllMastersXml({ companyName = '' } = {}) {
+  return `<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Export Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <EXPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>List of Accounts</REPORTNAME>
+        <STATICVARIABLES>
+          <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+          ${companyHeader(companyName)}
+          <ACCOUNTTYPE>All Masters</ACCOUNTTYPE>
+        </STATICVARIABLES>
+      </REQUESTDESC>
+    </EXPORTDATA>
+  </BODY>
+</ENVELOPE>`;
+}
+
+/** 4d. Official Tally XML Export — Vouchers (Day Book) */
+export function buildExportVouchersXml({ companyName = '', fromDate = '', toDate = '' } = {}) {
+  return `<ENVELOPE>
+  <HEADER>
+    <TALLYREQUEST>Export Data</TALLYREQUEST>
+  </HEADER>
+  <BODY>
+    <EXPORTDATA>
+      <REQUESTDESC>
+        <REPORTNAME>Day Book</REPORTNAME>
+        <STATICVARIABLES>
+          <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+          ${companyHeader(companyName)}
+          ${fromDate ? `<SVFROMDATE>${toTallyDate(fromDate)}</SVFROMDATE>` : ''}
+          ${toDate ? `<SVTODATE>${toTallyDate(toDate)}</SVTODATE>` : ''}
+        </STATICVARIABLES>
+      </REQUESTDESC>
+    </EXPORTDATA>
+  </BODY>
+</ENVELOPE>`;
+}
+
+/** 4b. Fetch a single Tally voucher's complete details (items, tax entries, Patient Details / BASICORDERTERMS). */
+export function buildGetVoucherDetailXml({ companyName = '', voucherNumber, date }) {
+  const tallyDate = toTallyDate(date);
+  return `<ENVELOPE>
+  <HEADER>
+    <VERSION>1</VERSION>
+    <TALLYREQUEST>Export</TALLYREQUEST>
+    <TYPE>Collection</TYPE>
+    <ID>TallyBridgeVoucherDetail</ID>
+  </HEADER>
+  <BODY>
+    <DESC>
+      <STATICVARIABLES>
+        <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT>
+        ${companyHeader(companyName)}
+        <SVFROMDATE>${tallyDate}</SVFROMDATE>
+        <SVTODATE>${tallyDate}</SVTODATE>
+      </STATICVARIABLES>
+      <TDL>
+        <TDLMESSAGE>
+          <COLLECTION NAME="TallyBridgeVoucherDetail">
+            <TYPE>Voucher</TYPE>
+            <NATIVEMETHOD>DATE</NATIVEMETHOD>
+            <NATIVEMETHOD>GUID</NATIVEMETHOD>
+            <NATIVEMETHOD>MASTERID</NATIVEMETHOD>
+            <NATIVEMETHOD>VOUCHERNUMBER</NATIVEMETHOD>
+            <NATIVEMETHOD>VOUCHERTYPENAME</NATIVEMETHOD>
+            <NATIVEMETHOD>PARTYLEDGERNAME</NATIVEMETHOD>
+            <NATIVEMETHOD>BASICBUYERNAME</NATIVEMETHOD>
+            <NATIVEMETHOD>BASICBUYERADDRESS.LIST</NATIVEMETHOD>
+            <NATIVEMETHOD>BASICORDERTERMS.LIST</NATIVEMETHOD>
+            <NATIVEMETHOD>REFERENCE</NATIVEMETHOD>
+            <NATIVEMETHOD>NARRATION</NATIVEMETHOD>
+            <NATIVEMETHOD>AMOUNT</NATIVEMETHOD>
+            <NATIVEMETHOD>PLACEOFSUPPLY</NATIVEMETHOD>
+            <NATIVEMETHOD>STATENAME</NATIVEMETHOD>
+            <NATIVEMETHOD>PARTYGSTIN</NATIVEMETHOD>
+            <NATIVEMETHOD>LEDGERENTRIES.LIST</NATIVEMETHOD>
+            <NATIVEMETHOD>ALLINVENTORYENTRIES.LIST</NATIVEMETHOD>
+            <FILTERS>MatchVoucherNo</FILTERS>
+          </COLLECTION>
+          <SYSTEM TYPE="Formulae" NAME="MatchVoucherNo">$VoucherNumber = "${escapeXml(voucherNumber)}"</SYSTEM>
+        </TDLMESSAGE>
+      </TDL>
+    </DESC>
+  </BODY>
+</ENVELOPE>`;
+}
+
+export function parseVoucherDetailXml(rawXml) {
+  const parsed = parseXmlResponse(rawXml);
+  const v = toArray(parsed?.ENVELOPE?.BODY?.DATA?.COLLECTION?.VOUCHER)[0];
+  if (!v) return null;
+
+  const vTypeName = textValue(v?.VOUCHERTYPENAME);
+  const isSale = !/purchase/i.test(vTypeName);
+
+  const patientTerms = toArray(v?.['BASICORDERTERMS.LIST']?.BASICORDERTERMS ?? v?.BASICORDERTERMS)
+    .map(textValue)
+    .filter(Boolean);
+
+  const buyerAddr = toArray(v?.['BASICBUYERADDRESS.LIST']?.BASICBUYERADDRESS ?? v?.BASICBUYERADDRESS)
+    .map(textValue)
+    .filter(Boolean);
+
+  const rawLedgers = toArray(v?.['LEDGERENTRIES.LIST'] ?? v?.['ALLLEDGERENTRIES.LIST']);
+  const ledgerEntries = rawLedgers.map((entry) => ({
+    ledgerName: textValue(entry?.LEDGERNAME),
+    amountPaise: parseTallyAmountToPaise(textValue(entry?.AMOUNT)),
+  })).filter((e) => Boolean(e.ledgerName));
+
+  // Detect tax rates from ledger entries (e.g. "Output CGST @ 2.50%" -> 5%, "Output IGST @18%" -> 18%)
+  let detectedTaxMode = 'intra';
+  let detectedGstRate = 0;
+  let cgstPaise = 0;
+  let sgstPaise = 0;
+  let igstPaise = 0;
+  let roundOffPaise = 0;
+
+  for (const le of ledgerEntries) {
+    const name = le.ledgerName;
+    const absAmt = Math.abs(le.amountPaise);
+    const rateMatch = /@\s*(\d+(?:\.\d+)?)\s*%?/.exec(name) || /(\d+(?:\.\d+)?)\s*%/.exec(name);
+    const parsedRate = rateMatch ? Number.parseFloat(rateMatch[1]) : 0;
+
+    if (/cgst/i.test(name)) {
+      cgstPaise += absAmt;
+      if (parsedRate > 0) detectedGstRate = Math.round(parsedRate * 2);
+    } else if (/sgst/i.test(name)) {
+      sgstPaise += absAmt;
+      if (parsedRate > 0) detectedGstRate = Math.round(parsedRate * 2);
+    } else if (/igst/i.test(name)) {
+      detectedTaxMode = 'inter';
+      igstPaise += absAmt;
+      if (parsedRate > 0) detectedGstRate = Math.round(parsedRate);
+    } else if (/round/i.test(name)) {
+      roundOffPaise = isSale ? le.amountPaise : -le.amountPaise;
+    }
+  }
+
+  const rawInv = toArray(v?.['ALLINVENTORYENTRIES.LIST']);
+  const items = rawInv.map((inv, idx) => {
+    const billed = parseTallyQuantity(textValue(inv?.BILLEDQTY) || textValue(inv?.ACTUALQTY));
+    const ratePaise = parseTallyAmountToPaise(textValue(inv?.RATE));
+    const discountValue = Number.parseFloat(textValue(inv?.DISCOUNT)) || 0;
+    const acctLedger = textValue(
+      toArray(inv?.['ACCOUNTINGALLOCATIONS.LIST'])[0]?.LEDGERNAME,
+    );
+    const acctRateMatch = /@\s*(\d+(?:\.\d+)?)\s*%?/.exec(acctLedger) || /(\d+(?:\.\d+)?)\s*%/.exec(acctLedger);
+    const itemRate = acctRateMatch ? Number.parseFloat(acctRateMatch[1]) : detectedGstRate;
+    const gstRate = [0, 5, 12, 18, 28].includes(Math.round(itemRate))
+      ? Math.round(itemRate)
+      : detectedGstRate;
+    return {
+      id: `tli_${idx + 1}`,
+      name: textValue(inv?.STOCKITEMNAME),
+      unit: billed.unit || 'Nos',
+      qty: billed.qty || 1,
+      ratePaise,
+      discountMode: 'percent',
+      discountValue,
+      gstRate,
+      amountPaise: Math.abs(parseTallyAmountToPaise(textValue(inv?.AMOUNT))),
+      salesLedger: acctLedger,
+    };
+  }).filter((item) => Boolean(item.name));
+
+  return {
+    masterId: textValue(v?.MASTERID),
+    guid: textValue(v?.GUID),
+    remoteId: textValue(v?.['@_REMOTEID']),
+    date: fromTallyDate(textValue(v?.DATE)),
+    type: isSale ? 'sale' : 'purchase',
+    voucherTypeName: vTypeName,
+    voucherNumber: textValue(v?.VOUCHERNUMBER),
+    partyName: textValue(v?.PARTYLEDGERNAME) || textValue(v?.BASICBUYERNAME),
+    partyAddress: buyerAddr.join(', '),
+    partyGstin: textValue(v?.PARTYGSTIN),
+    placeOfSupply: textValue(v?.PLACEOFSUPPLY) || textValue(v?.STATENAME),
+    reference: textValue(v?.REFERENCE),
+    narration: textValue(v?.NARRATION),
+    patientDetails: patientTerms.join('\n'),
+    amountPaise: Math.abs(parseTallyAmountToPaise(textValue(v?.AMOUNT))),
+    taxMode: detectedTaxMode,
+    cgstPaise,
+    sgstPaise,
+    igstPaise,
+    roundOffPaise,
+    items,
+    ledgerEntries,
+  };
+}
 
 /** 5. Create a Customer / Supplier Ledger in Tally. */
 export function buildCreateLedgerXml({
@@ -691,7 +886,20 @@ export function buildCreateVoucherXml({
   companyName = '',
   voucher,
   ledgerNames = {},
+  extensionConfig = {},
+  action = 'Create',
 }) {
+  const isAlter = action === 'Alter';
+  const tallyAction = isAlter ? 'Alter' : 'Create';
+  const masterId = String(voucher.tallyMasterId || voucher.masterId || '').trim();
+  const guid = String(voucher.tallyGuid || voucher.guid || '').trim();
+  const remoteId = String(voucher.tallyRemoteId || voucher.remoteId || '').trim();
+
+  if (isAlter && !masterId && !remoteId && !guid) {
+    throw new Error(
+      'Cannot alter this voucher in Tally safely without its Master ID / GUID (would create a duplicate instead). Please open the bill from Tally History first.',
+    );
+  }
   const isSale = voucher.type === 'sale';
   const isInter = voucher.totals?.taxMode === 'inter';
   const vchTypeName = isSale ? 'Sales' : 'Purchase';
@@ -845,7 +1053,29 @@ export function buildCreateVoucherXml({
       : '';
 
   const reference = voucher.supplierInvoiceNumber || voucher.dcNo || voucher.voucherNumber || '';
-  const narrationParts = [voucher.patientDetails, voucher.notes].filter(Boolean);
+  const patientLines = String(voucher.patientDetails ?? '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const basicOrderTermsXml =
+    patientLines.length > 0
+      ? `\n            <BASICORDERTERMS.LIST TYPE="String">\n${patientLines.map((line) => `              <BASICORDERTERMS>${escapeXml(line)}</BASICORDERTERMS>`).join('\n')}\n            </BASICORDERTERMS.LIST>`
+      : '';
+
+  const signName = extensionConfig.signName || '';
+  const signPath = extensionConfig.signPath || '';
+  const signatureUdfXml =
+    signName || signPath
+      ? `${
+          signName
+            ? `\n            <UDF:AUTHRSIGNLOGONAME.LIST DESC="\`AuthrSignLogoName\`" ISLIST="YES" TYPE="String" INDEX="4004">\n              <UDF:AUTHRSIGNLOGONAME DESC="\`AuthrSignLogoName\`">${escapeXml(signName)}</UDF:AUTHRSIGNLOGONAME>\n            </UDF:AUTHRSIGNLOGONAME.LIST>`
+            : ''
+        }${
+          signPath
+            ? `\n            <UDF:AUTHRSIGNLOGOPATH.LIST DESC="\`AuthrSignLogoPath\`" ISLIST="YES" TYPE="String" INDEX="4005">\n              <UDF:AUTHRSIGNLOGOPATH DESC="\`AuthrSignLogoPath\`">${escapeXml(signPath)}</UDF:AUTHRSIGNLOGOPATH>\n            </UDF:AUTHRSIGNLOGOPATH.LIST>`
+            : ''
+        }`
+      : '';
 
   return `<ENVELOPE>
   <HEADER>
@@ -861,7 +1091,15 @@ export function buildCreateVoucherXml({
       </REQUESTDESC>
       <REQUESTDATA>
         <TALLYMESSAGE xmlns:UDF="TallyUDF">
-          <VOUCHER VCHTYPE="${vchTypeName}" ACTION="Create" OBJVIEW="Invoice Voucher View">
+          <VOUCHER${remoteId ? ` REMOTEID="${escapeXml(remoteId)}"` : ''} VCHTYPE="${vchTypeName}" ACTION="${tallyAction}" OBJVIEW="Invoice Voucher View"${
+            isAlter && masterId
+              ? ` TAGNAME="Master ID" TAGVALUE="${escapeXml(masterId)}"`
+              : isAlter && guid
+                ? ` TAGNAME="GUID" TAGVALUE="${escapeXml(guid)}"`
+                : ''
+          }>
+            ${guid ? `<GUID>${escapeXml(guid)}</GUID>` : ''}
+            ${masterId ? `<MASTERID>${escapeXml(masterId)}</MASTERID>` : ''}
             <DATE>${tallyDate}</DATE>
             <EFFECTIVEDATE>${tallyDate}</EFFECTIVEDATE>
             <VOUCHERTYPENAME>${vchTypeName}</VOUCHERTYPENAME>
@@ -869,16 +1107,18 @@ export function buildCreateVoucherXml({
             ${reference ? `<REFERENCE>${escapeXml(reference)}</REFERENCE>` : ''}
             <PARTYLEDGERNAME>${escapeXml(partyName)}</PARTYLEDGERNAME>
             <BASICBASEPARTYNAME>${escapeXml(partyName)}</BASICBASEPARTYNAME>
+            ${basicOrderTermsXml}
             ${partyState ? `<STATENAME>${escapeXml(partyState)}</STATENAME>` : ''}
             ${partyState ? `<PLACEOFSUPPLY>${escapeXml(partyState)}</PLACEOFSUPPLY>` : ''}
             ${partyGstin ? `<PARTYGSTIN>${escapeXml(partyGstin.toUpperCase())}</PARTYGSTIN>` : ''}
             <PERSISTEDVIEW>Invoice Voucher View</PERSISTEDVIEW>
             <ISINVOICE>Yes</ISINVOICE>
-            <NARRATION>${escapeXml(narrationParts.join(' | '))}</NARRATION>
+            <NARRATION>${escapeXml(voucher.notes || '')}</NARRATION>
             ${partyLedgerXml}
             ${fallbackAcctXml}
             ${inventoryXml}
             ${taxLines.join('')}
+            ${signatureUdfXml}
           </VOUCHER>
         </TALLYMESSAGE>
       </REQUESTDATA>

@@ -4,6 +4,8 @@ A modern, fast, clutter-free billing & purchase frontend built as a local compan
 
 Features live Tally master sync (customers, suppliers, stock items, and next invoice number), exact Indian GST rate-wise ledger mapping, A4/A5/Thermal printing, vector PDF downloads, WhatsApp sharing, hospital/medical invoice fields (DC No, PO No, Patient Details), and one-click cloud-folder backups.
 
+> **New to `.env` or setting up your parents' Windows laptop without Git?** Read **[SETUP_GUIDE.md](SETUP_GUIDE.md)** for a complete key-by-key `.env` reference and a 1-click Desktop `.bat` launcher.
+
 > **Security:** All business details, bank account numbers, GSTIN, Tally server IP, ledger names, and cloud tokens live strictly in gitignored `.env` files (`backend/.env` and `frontend/.env`). Never commit `.env` files to Git.
 
 ---

@@ -1,4 +1,5 @@
 import type { Voucher } from '../types/domain';
+import { saveBlobWithPicker } from './saveFile';
 
 export interface TallyCompanyInfo {
   name: string;
@@ -125,6 +126,48 @@ export interface NextVoucherNumberDTO {
   nextNumber: string;
 }
 
+export interface TallyVoucherDetailDTO {
+  masterId?: string;
+  guid?: string;
+  remoteId?: string;
+  date: string;
+  type: 'sale' | 'purchase';
+  voucherTypeName: string;
+  voucherNumber: string;
+  partyName: string;
+  partyAddress: string;
+  partyGstin: string;
+  placeOfSupply: string;
+  reference: string;
+  narration: string;
+  patientDetails: string;
+  amountPaise: number;
+  taxMode: 'intra' | 'inter';
+  cgstPaise: number;
+  sgstPaise: number;
+  igstPaise: number;
+  roundOffPaise: number;
+  items: Array<{
+    id: string;
+    name: string;
+    unit: string;
+    qty: number;
+    ratePaise: number;
+    discountMode: 'percent';
+    discountValue: number;
+    gstRate: number;
+    amountPaise: number;
+    salesLedger: string;
+  }>;
+  ledgerEntries: Array<{ ledgerName: string; amountPaise: number }>;
+}
+
+export interface TaxLedgersDTO {
+  duties: string[];
+  salesAccounts: string[];
+  purchaseAccounts: string[];
+}
+
 export interface WriteApiResponse {
   ok: boolean;
   synced?: boolean;
@@ -157,7 +200,8 @@ async function apiRequest<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const tallyApi = {
-  getStatus: () => apiRequest<BackendStatusResponse>('/api/status'),
+  getStatus: () =>
+    apiRequest<BackendStatusResponse>('/api/status', { signal: AbortSignal.timeout(4000) }),
 
   saveSettings: (payload: Partial<BackendSettings>) =>
     apiRequest<{ ok: boolean; settings: BackendSettings }>('/api/settings', {
@@ -211,7 +255,7 @@ export const tallyApi = {
       body: JSON.stringify(payload),
     }),
 
-  getVouchers: (fromDate?: string) =>
+  getVouchers: (fromDate?: string, toDate?: string) =>
     apiRequest<{
       ok: boolean;
       source: 'tally' | 'cache';
@@ -219,13 +263,58 @@ export const tallyApi = {
       nextSale: NextVoucherNumberDTO;
       nextPurchase: NextVoucherNumberDTO;
       warning?: string;
-    }>(`/api/vouchers${fromDate ? `?fromDate=${encodeURIComponent(fromDate)}` : ''}`),
+    }>(
+      `/api/vouchers?${new URLSearchParams({
+        ...(fromDate ? { fromDate } : {}),
+        ...(toDate ? { toDate } : {}),
+      }).toString()}`,
+      {
+        signal: AbortSignal.timeout(25000),
+      },
+    ),
 
-  pushVoucher: (voucher: Voucher & { placeOfSupplyStateName?: string }, queueIfOffline = true) =>
+  getVoucherDetail: (voucherNumber: string, date: string) =>
+    apiRequest<{ ok: boolean; detail: TallyVoucherDetailDTO }>(
+      `/api/vouchers/detail?voucherNumber=${encodeURIComponent(voucherNumber)}&date=${encodeURIComponent(date)}`,
+      { signal: AbortSignal.timeout(12000) },
+    ),
+
+  getTaxLedgers: () =>
+    apiRequest<{ ok: boolean; source: 'tally' | 'cache' } & TaxLedgersDTO>('/api/tax-ledgers'),
+
+  pushVoucher: (
+    voucher: Voucher & { placeOfSupplyStateName?: string },
+    queueIfOffline = true,
+    action: 'Create' | 'Alter' = 'Create',
+  ) =>
     apiRequest<WriteApiResponse>('/api/vouchers', {
       method: 'POST',
-      body: JSON.stringify({ voucher, queueIfOffline }),
+      body: JSON.stringify({ voucher, queueIfOffline, action }),
     }),
+
+  downloadTallyXmlBackup: async (fromDate?: string) => {
+    const response = await fetch('/api/backups/tally-export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fromDate }),
+      signal: AbortSignal.timeout(60000),
+    });
+    if (!response.ok) {
+      const errData = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(errData.error || `Tally XML export failed (${response.status})`);
+    }
+    const blob = await response.blob();
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const match = /filename="([^"]+)"/.exec(disposition);
+    const filename = match?.[1] || `TallyXML_Backup_${new Date().toISOString().slice(0, 10)}.zip`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+    return filename;
+  },
 
   getSyncQueue: () => apiRequest<{ ok: boolean; queue: SyncQueueItem[] }>('/api/sync-queue'),
 
@@ -241,6 +330,37 @@ export const tallyApi = {
       `/api/sync-queue/${encodeURIComponent(queueId)}`,
       { method: 'DELETE' },
     ),
+
+  savePdfToServer: (payload: { pdfBase64: string; filename: string; month: string }) =>
+    apiRequest<{ ok: boolean; savedPath: string; fileName: string; sizeBytes: number }>(
+      '/api/pdfs/save',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(15000),
+      },
+    ),
+
+  downloadMonthPdfsZip: async (payload: {
+    month: string;
+    files: Array<{ filename: string; pdfBase64: string }>;
+    saveOnServer?: boolean;
+  }) => {
+    const response = await fetch('/api/pdfs/zip', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(60000),
+    });
+    if (!response.ok) {
+      const errData = (await response.json().catch(() => ({}))) as { error?: string };
+      throw new Error(errData.error || `PDF ZIP export failed (${response.status})`);
+    }
+    const blob = await response.blob();
+    const filename = `TallyBridge_Bills_${payload.month}.zip`;
+    await saveBlobWithPicker(blob, filename, 'application/zip', '.zip', 'ZIP Archive');
+    return filename;
+  },
 
   runBackup: (payload: {
     tallyDataPath: string;

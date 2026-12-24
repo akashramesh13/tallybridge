@@ -10,8 +10,11 @@ export type DiscountMode = 'percent' | 'flat';
 
 export type PrintFormat = 'a4' | 'a5' | 'thermal';
 
+export type InvoiceTemplateStyle = 'classic' | 'modern';
+
 export type CopyType =
   | 'ORIGINAL FOR RECIPIENT'
+  | 'DUPLICATE FOR SUPPLIER'
   | 'DUPLICATE FOR TRANSPORTER'
   | 'TRIPLICATE FOR SUPPLIER';
 
@@ -70,6 +73,10 @@ export interface BusinessProfile {
   showUpiQr: boolean;
   showBankDetails: boolean;
   largeText: boolean;
+  logoDataUrl?: string;
+  signatureDataUrl?: string;
+  autoSavePdfOnServer?: boolean;
+  defaultTemplateStyle?: InvoiceTemplateStyle;
 }
 
 export interface Party {
@@ -178,6 +185,9 @@ export interface Voucher {
   totals: VoucherTotals;
   tallySyncState?: TallySyncState;
   tallySyncError?: string | null;
+  tallyMasterId?: string;
+  tallyGuid?: string;
+  tallyRemoteId?: string;
   createdAt: string;
   updatedAt: string;
 }

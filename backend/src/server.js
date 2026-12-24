@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import archiver from 'archiver';
 import express from 'express';
 import cors from 'cors';
 import { config } from './config.js';
@@ -6,15 +9,19 @@ import {
   buildCreateLedgerXml,
   buildCreateStockItemXml,
   buildCreateVoucherXml,
+  buildExportAllMastersXml,
+  buildExportVouchersXml,
   buildGetCompaniesXml,
   buildGetLedgersXml,
   buildGetStockItemsXml,
+  buildGetVoucherDetailXml,
   buildGetVouchersXml,
   computeNextVoucherNumber,
   parseCompaniesXml,
   parseLedgersXml,
   parseStockItemsXml,
   parseTallyWriteResult,
+  parseVoucherDetailXml,
   parseVouchersXml,
   postToTally,
 } from './tallyXmlService.js';
@@ -43,7 +50,7 @@ app.use(
     },
   }),
 );
-app.use(express.json({ limit: '5mb' }));
+app.use(express.json({ limit: '20mb' }));
 
 function getTallyOptions(req) {
   const state = store.read();
@@ -65,9 +72,9 @@ function sendError(res, status, message, details = undefined) {
   });
 }
 
-function getDefaultFromDate() {
+function getDefaultFromDate(daysBack = 7) {
   const dt = new Date();
-  dt.setDate(dt.getDate() - 30);
+  dt.setDate(dt.getDate() - daysBack);
   const y = dt.getFullYear();
   const m = String(dt.getMonth() + 1).padStart(2, '0');
   const d = String(dt.getDate()).padStart(2, '0');
@@ -123,6 +130,32 @@ app.get('/api/status', async (req, res) => {
       cloudProviders: getCloudProviderStatus(config.cloud),
     });
   }
+});
+
+/* ---------- 1b. Serve Configured Local Tally Logo & Signature Assets ---------- */
+// Strictly serves ONLY the exact paths configured in backend/.env (TALLY_LOGO_PATH / TALLY_SIGN_PATH).
+function sendConfiguredImage(res, filePath, label) {
+  if (!filePath || !fs.existsSync(filePath)) {
+    res.status(404).json({
+      ok: false,
+      error: `${label} file is not readable on this computer (${filePath ? 'not found locally — upload in Settings if running over LAN' : 'not configured in backend/.env'}).`,
+    });
+    return;
+  }
+  const ext = path.extname(filePath).toLowerCase();
+  const mime =
+    ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+  res.setHeader('Content-Type', mime);
+  res.setHeader('Cache-Control', 'no-store');
+  res.sendFile(path.resolve(filePath));
+}
+
+app.get('/api/assets/logo', (_req, res) => {
+  sendConfiguredImage(res, config.tallyLogoPath, 'Company logo');
+});
+
+app.get('/api/assets/signature', (_req, res) => {
+  sendConfiguredImage(res, config.tallySignPath, 'Signature');
 });
 
 /* ---------- 2. Settings ---------- */
@@ -370,6 +403,57 @@ app.get('/api/vouchers', async (req, res) => {
   }
 });
 
+/* ---------- 5b. Single Tally Voucher Detail (for Print / Duplicate of old Tally bills) ---------- */
+
+app.get('/api/vouchers/detail', async (req, res) => {
+  const opts = getTallyOptions(req);
+  const voucherNumber = typeof req.query.voucherNumber === 'string' ? req.query.voucherNumber.trim() : '';
+  const date = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+  if (!voucherNumber || !date) {
+    sendError(res, 400, 'voucherNumber and date query parameters are required.');
+    return;
+  }
+
+  try {
+    const rawXml = await postToTally(
+      buildGetVoucherDetailXml({ companyName: opts.companyName, voucherNumber, date }),
+      opts,
+    );
+    const detail = parseVoucherDetailXml(rawXml);
+    if (!detail) {
+      sendError(res, 404, `Voucher "${voucherNumber}" not found in Tally for ${date}.`);
+      return;
+    }
+    res.json({ ok: true, detail });
+  } catch (err) {
+    sendError(res, 503, err instanceof Error ? err.message : 'Could not fetch voucher detail from Tally.');
+  }
+});
+
+/* ---------- 5c. Available Tax Methods / Ledgers from Tally ---------- */
+
+app.get('/api/tax-ledgers', async (req, res) => {
+  const opts = getTallyOptions(req);
+  try {
+    const rawXml = await postToTally(buildGetLedgersXml({ companyName: opts.companyName }), opts);
+    const ledgers = parseLedgersXml(rawXml);
+    const duties = ledgers.filter((l) => /duties|tax/i.test(l.parent)).map((l) => l.name);
+    const salesAccounts = ledgers.filter((l) => /sales/i.test(l.parent)).map((l) => l.name);
+    const purchaseAccounts = ledgers.filter((l) => /purchase/i.test(l.parent)).map((l) => l.name);
+    res.json({ ok: true, source: 'tally', duties, salesAccounts, purchaseAccounts });
+  } catch (err) {
+    const cached = store.read().cache.ledgers;
+    res.json({
+      ok: true,
+      source: 'cache',
+      warning: err instanceof Error ? err.message : 'Using cached tax ledgers.',
+      duties: cached.filter((l) => /duties|tax/i.test(l.parent)).map((l) => l.name),
+      salesAccounts: cached.filter((l) => /sales/i.test(l.parent)).map((l) => l.name),
+      purchaseAccounts: cached.filter((l) => /purchase/i.test(l.parent)).map((l) => l.name),
+    });
+  }
+});
+
 app.post('/api/vouchers', async (req, res) => {
   const opts = getTallyOptions(req);
   const state = store.read();
@@ -384,11 +468,23 @@ app.post('/api/vouchers', async (req, res) => {
     return;
   }
 
-  const xml = buildCreateVoucherXml({
-    companyName: opts.companyName,
-    voucher,
-    ledgerNames: state.settings.ledgerNames,
-  });
+  const action = req.body?.action === 'Alter' ? 'Alter' : 'Create';
+  let xml;
+  try {
+    xml = buildCreateVoucherXml({
+      companyName: opts.companyName,
+      voucher,
+      ledgerNames: state.settings.ledgerNames,
+      extensionConfig: {
+        signName: config.tallySignName,
+        signPath: config.tallySignPath,
+      },
+      action,
+    });
+  } catch (err) {
+    sendError(res, 400, err instanceof Error ? err.message : 'Invalid voucher update request.');
+    return;
+  }
 
   try {
     const rawXml = await postToTally(xml, opts);
@@ -444,6 +540,10 @@ app.post('/api/sync-queue/retry', async (req, res) => {
           companyName: opts.companyName,
           voucher: item.payload,
           ledgerNames: state.settings.ledgerNames,
+          extensionConfig: {
+            signName: config.tallySignName,
+            signPath: config.tallySignPath,
+          },
         });
       }
 
@@ -578,6 +678,129 @@ app.post('/api/backups/run', async (req, res) => {
   } catch (err) {
     sendError(res, 400, err instanceof Error ? err.message : 'Backup failed.');
   }
+});
+
+/* ---------- 7b. Official Tally XML Export (via Port 9000 — streams ZIP directly) ---------- */
+
+app.post('/api/backups/tally-export', async (req, res) => {
+  const opts = getTallyOptions(req);
+  const body = req.body || {};
+  const fromDate = typeof body.fromDate === 'string' && body.fromDate ? body.fromDate : getDefaultFromDate(365);
+  const toDate = typeof body.toDate === 'string' ? body.toDate : '';
+
+  try {
+    const mastersXml = await postToTally(
+      buildExportAllMastersXml({ companyName: opts.companyName }),
+      { ...opts, timeoutMs: 30000 },
+    );
+    const vouchersXml = await postToTally(
+      buildExportVouchersXml({ companyName: opts.companyName, fromDate, toDate }),
+      { ...opts, timeoutMs: 45000 },
+    );
+
+    const safeCompany = (opts.companyName || 'TallyCompany').replace(/[^a-zA-Z0-9-_]+/g, '_').slice(0, 32);
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const zipName = `TallyXML_Backup_${safeCompany}_${dateStamp}.zip`;
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${zipName}"`);
+
+    const archive = archiver('zip', { zlib: { level: 6 } });
+    archive.on('error', () => {
+      if (!res.headersSent) {
+        sendError(res, 500, 'Failed to build Tally XML backup archive.');
+      }
+    });
+    archive.pipe(res);
+    archive.append(mastersXml, { name: 'Masters.xml' });
+    archive.append(vouchersXml, { name: 'Vouchers.xml' });
+    await archive.finalize();
+  } catch (err) {
+    sendError(res, 503, err instanceof Error ? err.message : 'Tally XML export failed.');
+  }
+});
+
+/* ---------- 8. Server-side PDF Saving & Month ZIP Archiving ---------- */
+
+function sanitizePdfFilename(raw) {
+  const base = path.basename(String(raw || 'invoice.pdf')).replace(/[^a-zA-Z0-9._-]+/g, '_');
+  return base.toLowerCase().endsWith('.pdf') ? base : `${base}.pdf`;
+}
+
+function sanitizeMonthFolder(raw) {
+  const m = /^(\d{4}-\d{2})$/.exec(String(raw || '').trim());
+  return m ? m[1] : new Date().toISOString().slice(0, 7);
+}
+
+app.post('/api/pdfs/save', (req, res) => {
+  const body = req.body || {};
+  const pdfBase64 = typeof body.pdfBase64 === 'string' ? body.pdfBase64 : '';
+  if (!pdfBase64) {
+    sendError(res, 400, 'pdfBase64 is required.');
+    return;
+  }
+  const monthFolder = sanitizeMonthFolder(body.month);
+  const fileName = sanitizePdfFilename(body.filename);
+  const targetDir = path.join(config.pdfExportDir, monthFolder);
+  fs.mkdirSync(targetDir, { recursive: true });
+  const targetPath = path.join(targetDir, fileName);
+
+  // Confirm resolved path stays strictly inside config.pdfExportDir
+  if (!targetPath.startsWith(path.resolve(config.pdfExportDir))) {
+    sendError(res, 400, 'Invalid output path.');
+    return;
+  }
+
+  const cleanBase64 = pdfBase64.replace(/^data:application\/pdf;base64,/, '');
+  const buffer = Buffer.from(cleanBase64, 'base64');
+  fs.writeFileSync(targetPath, buffer);
+
+  res.status(201).json({
+    ok: true,
+    savedPath: targetPath,
+    fileName,
+    sizeBytes: buffer.length,
+  });
+});
+
+app.post('/api/pdfs/zip', async (req, res) => {
+  const body = req.body || {};
+  const files = Array.isArray(body.files) ? body.files : [];
+  if (files.length === 0) {
+    sendError(res, 400, 'No PDF files provided.');
+    return;
+  }
+  const monthFolder = sanitizeMonthFolder(body.month);
+  const zipName = `TallyBridge_Bills_${monthFolder}.zip`;
+
+  // Also keep a copy inside config.pdfExportDir/<month>/ when saveOnServer is true
+  const targetDir = path.join(config.pdfExportDir, monthFolder);
+  if (body.saveOnServer) {
+    fs.mkdirSync(targetDir, { recursive: true });
+  }
+
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="${zipName}"`);
+
+  const archive = archiver('zip', { zlib: { level: 6 } });
+  archive.on('error', () => {
+    if (!res.headersSent) {
+      sendError(res, 500, 'Could not build PDF ZIP archive.');
+    }
+  });
+  archive.pipe(res);
+
+  for (const f of files) {
+    if (!f || typeof f.pdfBase64 !== 'string') continue;
+    const fname = sanitizePdfFilename(f.filename);
+    const clean = f.pdfBase64.replace(/^data:application\/pdf;base64,/, '');
+    const buf = Buffer.from(clean, 'base64');
+    archive.append(buf, { name: fname });
+    if (body.saveOnServer) {
+      fs.writeFileSync(path.join(targetDir, fname), buf);
+    }
+  }
+  await archive.finalize();
 });
 
 app.use((err, _req, res, _next) => {

@@ -59,6 +59,17 @@ export function SettingsView({
     setIgstLedger(backendSettings.ledgerNames.igstLedger);
   }, [backendSettings]);
 
+  function handleImageUpload(file: File, field: 'logoDataUrl' | 'signatureDataUrl') {
+    if (file.size > 1_500_000) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        updateField(field, reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  }
+
   function updateField<K extends keyof BusinessProfile>(key: K, value: BusinessProfile[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
   }
@@ -411,7 +422,84 @@ export function SettingsView({
           </div>
         </div>
 
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-slate-100">
+          <div className="rounded-xl border border-slate-200 p-3.5 space-y-2">
+            <div className="text-sm font-semibold text-slate-800">Company Logo (for Print &amp; PDF)</div>
+            <p className="text-xs text-slate-500">Stored privately in this browser only — never pushed to Git.</p>
+            {form.logoDataUrl && (
+              <img src={form.logoDataUrl} alt="Uploaded company logo" className="h-14 object-contain rounded border border-slate-200 bg-white p-1" />
+            )}
+            <div className="flex items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                Upload Logo
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleImageUpload(f, 'logoDataUrl');
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+              {form.logoDataUrl && (
+                <button
+                  type="button"
+                  onClick={() => updateField('logoDataUrl', undefined)}
+                  className="text-xs font-medium text-red-600 hover:underline cursor-pointer"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 p-3.5 space-y-2">
+            <div className="text-sm font-semibold text-slate-800">Authorised Signatory Image</div>
+            <p className="text-xs text-slate-500">Printed above Authorised Signatory on PDF &amp; A4 bills.</p>
+            {form.signatureDataUrl && (
+              <img src={form.signatureDataUrl} alt="Uploaded signature" className="h-14 object-contain rounded border border-slate-200 bg-white p-1" />
+            )}
+            <div className="flex items-center gap-2">
+              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer">
+                <Upload className="w-3.5 h-3.5" />
+                Upload Signature
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleImageUpload(f, 'signatureDataUrl');
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+              {form.signatureDataUrl && (
+                <button
+                  type="button"
+                  onClick={() => updateField('signatureDataUrl', undefined)}
+                  className="text-xs font-medium text-red-600 hover:underline cursor-pointer"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
         <div className="flex flex-wrap gap-5 pt-2">
+          <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(form.autoSavePdfOnServer)}
+              onChange={(e) => updateField('autoSavePdfOnServer', e.target.checked)}
+              className="w-4 h-4 accent-brand-600"
+            />
+            Auto-save PDF on server laptop when saving a bill (`backend/exports/pdfs/YYYY-MM/`)
+          </label>
           <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
             <input
               type="checkbox"
@@ -419,7 +507,7 @@ export function SettingsView({
               onChange={(e) => updateField('showUpiQr', e.target.checked)}
               className="w-4 h-4 accent-brand-600"
             />
-            Print scannable UPI QR on Sales Invoices
+            Enable optional UPI QR option on Sales Invoices
           </label>
           <label className="inline-flex items-center gap-2 text-sm text-slate-700 cursor-pointer">
             <input

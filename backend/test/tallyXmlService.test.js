@@ -12,6 +12,7 @@ import {
   parseLedgersXml,
   parseStockItemsXml,
   parseTallyWriteResult,
+  parseVoucherDetailXml,
   toTallyDate,
 } from '../src/tallyXmlService.js';
 
@@ -131,6 +132,10 @@ test('buildCreateVoucherXml uses Invoice Voucher View, rate-wise GST ledgers, an
       outputSgstByRate: { '5': 'Output SGST @ 2.50%' },
       roundOffLedger: 'Rounded Off',
     },
+    extensionConfig: {
+      signName: 'Test Signer',
+      signPath: 'C:\\TallyPrime\\sig.jpg',
+    },
   });
   assert.ok(xml.includes('OBJVIEW="Invoice Voucher View"'));
   assert.ok(xml.includes('<AMOUNT>-4987.50</AMOUNT>')); // Party Debit
@@ -138,6 +143,70 @@ test('buildCreateVoucherXml uses Invoice Voucher View, rate-wise GST ledgers, an
   assert.ok(xml.includes('<LEDGERNAME>Output CGST @ 2.50%</LEDGERNAME>'));
   assert.ok(xml.includes('<LEDGERNAME>Output SGST @ 2.50%</LEDGERNAME>'));
   assert.ok(xml.includes('<LEDGERNAME>Local Sales @ 5%</LEDGERNAME>'));
+  assert.ok(xml.includes('<BASICORDERTERMS>TEST PATIENT 30/M | IP.1001</BASICORDERTERMS>'));
+  assert.ok(xml.includes('UDF:AUTHRSIGNLOGONAME'));
+  assert.ok(xml.includes('Test Signer'));
+  assert.ok(xml.includes('UDF:AUTHRSIGNLOGOPATH'));
+});
+
+test('parseVoucherDetailXml extracts BASICORDERTERMS patient details, items, and GST rate', () => {
+  const xml = `<ENVELOPE><BODY><DATA><COLLECTION><VOUCHER>
+    <DATE>20261224</DATE>
+    <VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
+    <VOUCHERNUMBER>INV/0256/26-27</VOUCHERNUMBER>
+    <PARTYLEDGERNAME>City Hospital</PARTYLEDGERNAME>
+    <AMOUNT>-4987.50</AMOUNT>
+    <BASICORDERTERMS.LIST>
+      <BASICORDERTERMS>LINE 1</BASICORDERTERMS>
+      <BASICORDERTERMS>LINE 2</BASICORDERTERMS>
+    </BASICORDERTERMS.LIST>
+    <ALLINVENTORYENTRIES.LIST>
+      <STOCKITEMNAME>Surgical Item</STOCKITEMNAME>
+      <RATE>4750.00/Nos</RATE>
+      <BILLEDQTY>1 Nos</BILLEDQTY>
+      <AMOUNT>4750.00</AMOUNT>
+      <ACCOUNTINGALLOCATIONS.LIST><LEDGERNAME>Local Sales @ 5%</LEDGERNAME></ACCOUNTINGALLOCATIONS.LIST>
+    </ALLINVENTORYENTRIES.LIST>
+    <LEDGERENTRIES.LIST><LEDGERNAME>Output CGST @ 2.50%</LEDGERNAME><AMOUNT>118.75</AMOUNT></LEDGERENTRIES.LIST>
+    <LEDGERENTRIES.LIST><LEDGERNAME>Output SGST @ 2.50%</LEDGERNAME><AMOUNT>118.75</AMOUNT></LEDGERENTRIES.LIST>
+  </VOUCHER></COLLECTION></DATA></BODY></ENVELOPE>`;
+  const detail = parseVoucherDetailXml(xml);
+  assert.equal(detail.patientDetails, 'LINE 1\nLINE 2');
+  assert.equal(detail.items.length, 1);
+  assert.equal(detail.items[0].gstRate, 5);
+  assert.equal(detail.cgstPaise, 11875);
+  assert.equal(detail.sgstPaise, 11875);
+});
+
+test('buildCreateVoucherXml uses TAGNAME="Master ID" on Alter and refuses Alter without ID', () => {
+  const baseVoucher = {
+    type: 'sale',
+    voucherNumber: 'INV/0256/26-27',
+    date: '2026-12-24',
+    partySnapshot: { name: 'City Hospital' },
+    items: [{ name: 'Item A', qty: 1, unit: 'pcs', ratePaise: 10000, discountMode: 'percent', discountValue: 0, gstRate: 5 }],
+    totals: {
+      taxMode: 'intra',
+      taxableTotalPaise: 10000,
+      cgstTotalPaise: 250,
+      sgstTotalPaise: 250,
+      igstTotalPaise: 0,
+      roundOffPaise: 0,
+      grandTotalPaise: 10500,
+      lines: [{ taxablePaise: 10000, cgstPaise: 250, sgstPaise: 250, igstPaise: 0, effectiveGstRate: 5 }],
+    },
+  };
+
+  assert.throws(() => buildCreateVoucherXml({ voucher: baseVoucher, action: 'Alter' }));
+
+  const xml = buildCreateVoucherXml({
+    voucher: { ...baseVoucher, tallyMasterId: '3677', tallyGuid: 'abc-guid-123' },
+    action: 'Alter',
+  });
+  assert.ok(xml.includes('ACTION="Alter"'));
+  assert.ok(xml.includes('TAGNAME="Master ID" TAGVALUE="3677"'));
+  assert.ok(xml.includes('<GUID>abc-guid-123</GUID>'));
+  assert.ok(xml.includes('<MASTERID>3677</MASTERID>'));
 });
 
 test('computeNextVoucherNumber increments INV/0257/26-27 to INV/0258/26-27', () => {

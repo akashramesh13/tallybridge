@@ -60,10 +60,16 @@ export const config = {
   port: parsePositiveInt(process.env.PORT, 3001),
   tallyUrl: (process.env.TALLY_URL || 'http://localhost:9000').replace(/\/+$/, ''),
   tallyCompanyName: (process.env.TALLY_COMPANY_NAME || '').trim(),
-  tallyTimeoutMs: parsePositiveInt(process.env.TALLY_TIMEOUT_MS, 10000),
+  tallyTimeoutMs: parsePositiveInt(process.env.TALLY_TIMEOUT_MS, 15000),
+  tallySignName: (process.env.TALLY_SIGN_NAME || '').trim(),
+  tallySignPath: (process.env.TALLY_SIGN_PATH || '').trim(),
+  tallyLogoPath: (process.env.TALLY_LOGO_PATH || '').trim(),
   ledgerMapOverride: parseLedgerMapJson(process.env.TALLY_LEDGER_MAP_JSON),
   allowedOrigins: parseOrigins(process.env.ALLOWED_ORIGINS),
   dataDir: process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT_DIR, 'data'),
+  pdfExportDir: process.env.PDF_EXPORT_DIR
+    ? path.resolve(process.env.PDF_EXPORT_DIR)
+    : path.join(ROOT_DIR, 'exports', 'pdfs'),
   cloud: {
     googleDrive: {
       clientId: process.env.GOOGLE_DRIVE_CLIENT_ID || '',

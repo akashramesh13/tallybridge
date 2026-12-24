@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { FilePlus2, Pencil, RefreshCw, Search, Trash2, UserPlus } from 'lucide-react';
+import { FilePlus2, Pencil, ReceiptText, RefreshCw, Search, Trash2, UserPlus } from 'lucide-react';
 import { getStateName } from '../../data/indianStates';
 import { formatINR } from '../../lib/format';
 import type { Party, PartyRole } from '../../types/domain';
@@ -14,6 +14,7 @@ interface PartiesViewProps {
   onEditParty: (party: Party) => void;
   onDeleteParty: (party: Party) => void;
   onNewInvoiceForParty: (party: Party) => void;
+  onViewPartyBills: (party: Party) => void;
 }
 
 export function PartiesView({
@@ -25,6 +26,7 @@ export function PartiesView({
   onEditParty,
   onDeleteParty,
   onNewInvoiceForParty,
+  onViewPartyBills,
 }: PartiesViewProps) {
   const [query, setQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | 'customer' | 'supplier'>('all');
@@ -149,6 +151,15 @@ export function PartiesView({
                     : ''}
               </div>
               <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => onViewPartyBills(party)}
+                  title="View all bills & export selected PDFs"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
+                >
+                  <ReceiptText className="w-3.5 h-3.5" />
+                  Bills
+                </button>
                 <button
                   type="button"
                   onClick={() => onNewInvoiceForParty(party)}

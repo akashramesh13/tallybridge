@@ -4,6 +4,7 @@ backend/node_modules
 frontend/dist
 backend/data/*.json
 backend/backups
+backend/exports
 *.log
 .env
 .env.*

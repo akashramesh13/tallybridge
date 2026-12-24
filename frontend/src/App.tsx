@@ -17,13 +17,20 @@ import {
   type CloudProviderStatus,
   type SyncQueueItem,
   type TallyCompanyInfo,
+  type TallyVoucherDetailDTO,
+  type TallyVoucherDTO,
 } from './lib/api';
-import { createId, todayISO } from './lib/format';
+import { addDaysISO, createId, todayISO } from './lib/format';
+import { calculateVoucherTotals } from './lib/tax';
+import { generateVoucherPdfBlob } from './lib/pdf';
 import { clearAppState, loadAppState, saveAppState } from './lib/storage';
 import type {
   AppState,
   AppView,
   BusinessProfile,
+  GstRate,
+  InvoiceTemplateStyle,
+  LineItemDraft,
   Party,
   PartyRole,
   PaymentRecord,
@@ -34,6 +41,7 @@ import type {
 } from './types/domain';
 import { InvoiceComposer } from './components/invoice/InvoiceComposer';
 import { InvoicePreviewModal } from './components/modals/InvoicePreviewModal';
+import { PartyBillsModal } from './components/modals/PartyBillsModal';
 import { PartyModal } from './components/modals/PartyModal';
 import { ProductModal } from './components/modals/ProductModal';
 import { RecordPaymentModal } from './components/modals/RecordPaymentModal';
@@ -79,15 +87,22 @@ export default function App() {
   const [companies, setCompanies] = useState<TallyCompanyInfo[]>([]);
   const [backendSettings, setBackendSettings] = useState<BackendSettings | null>(null);
   const autoSyncedRef = useRef(false);
+  const wasConnectedRef = useRef(false);
+  const syncInFlightRef = useRef(false);
   const [cloudProviders, setCloudProviders] = useState<CloudProviderStatus | null>(null);
   const [syncQueue, setSyncQueue] = useState<SyncQueueItem[]>([]);
   const [checkingStatus, setCheckingStatus] = useState(false);
   const [retryingSync, setRetryingSync] = useState(false);
   const [syncingFromTally, setSyncingFromTally] = useState(false);
+  const [tallyVouchers, setTallyVouchers] = useState<TallyVoucherDTO[]>([]);
+  const [loadingTallyVouchers, setLoadingTallyVouchers] = useState(false);
+  const [loadingDetailKey, setLoadingDetailKey] = useState<string | null>(null);
+  const [exportingMonthProgress, setExportingMonthProgress] = useState<string | null>(null);
 
   // Composer helpers
   const [composerPartyId, setComposerPartyId] = useState<string | null>(null);
   const [duplicateDraft, setDuplicateDraft] = useState<Voucher | null>(null);
+  const [editingVoucher, setEditingVoucher] = useState<Voucher | null>(null);
   const [lastCreatedPartyId, setLastCreatedPartyId] = useState<string | null>(null);
   const [lastCreatedProduct, setLastCreatedProduct] = useState<{ product: Product; lineId: string } | null>(null);
 
@@ -109,6 +124,7 @@ export default function App() {
 
   const [previewVoucher, setPreviewVoucher] = useState<Voucher | null>(null);
   const [paymentVoucher, setPaymentVoucher] = useState<Voucher | null>(null);
+  const [billsParty, setBillsParty] = useState<Party | null>(null);
   const [confirmState, setConfirmState] = useState<{
     open: boolean;
     title: string;
@@ -137,93 +153,128 @@ export default function App() {
   }, [appState.business.largeText]);
 
   const syncMastersFromTally = useCallback(async () => {
+    if (syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
+    setSyncingFromTally(true);
+    let partyCount = 0;
+    let stockCount = 0;
+    let voucherCount = 0;
+    let nextNumberLabel = '';
+
     try {
-      const [ledgersRes, stockRes, vchRes] = await Promise.all([
-        tallyApi.getLedgers(),
-        tallyApi.getStockItems(),
-        tallyApi.getVouchers(),
-      ]);
-
-      setAppState((prev) => {
-        const partyByName = new Map(prev.parties.map((p) => [p.name.toLowerCase(), p]));
-        for (const l of ledgersRes.ledgers) {
-          if (l.role !== 'customer' && l.role !== 'supplier') continue;
-          const existing = partyByName.get(l.name.toLowerCase());
-          const stateCode =
-            l.gstin.length >= 2 && getStateByCode(l.gstin.slice(0, 2))
-              ? l.gstin.slice(0, 2)
-              : l.stateName.toLowerCase().includes('tamil')
-                ? '33'
-                : prev.business.stateCode;
-          partyByName.set(l.name.toLowerCase(), {
-            id: existing?.id ?? createId('pty'),
-            name: l.name,
-            role: l.role,
-            gstin: l.gstin,
-            pan: l.pan,
-            phone: l.phone,
-            email: l.email,
-            address: l.address,
-            city: existing?.city ?? '',
-            pincode: l.pincode,
-            stateCode,
-            openingBalancePaise: l.closingBalancePaise,
-            notes: existing?.notes ?? '',
-            source: 'tally',
-            createdAt: existing?.createdAt ?? new Date().toISOString(),
+      // Query TallyPrime SEQUENTIALLY (Tally Silver is single-threaded)
+      // and update UI immediately after each step so nothing blocks customers/stock.
+      try {
+        const ledgersRes = await tallyApi.getLedgers();
+        const relevant = ledgersRes.ledgers.filter(
+          (l) => l.role === 'customer' || l.role === 'supplier',
+        );
+        partyCount = relevant.length;
+        if (relevant.length > 0) {
+          setAppState((prev) => {
+            const partyByName = new Map(prev.parties.map((p) => [p.name.toLowerCase(), p]));
+            for (const l of relevant) {
+              const existing = partyByName.get(l.name.toLowerCase());
+              const stateCode =
+                l.gstin.length >= 2 && getStateByCode(l.gstin.slice(0, 2))
+                  ? l.gstin.slice(0, 2)
+                  : l.stateName.toLowerCase().includes('tamil')
+                    ? '33'
+                    : prev.business.stateCode;
+              partyByName.set(l.name.toLowerCase(), {
+                id: existing?.id ?? createId('pty'),
+                name: l.name,
+                role: l.role as PartyRole,
+                gstin: l.gstin,
+                pan: l.pan,
+                phone: l.phone,
+                email: l.email,
+                address: l.address,
+                city: existing?.city ?? '',
+                pincode: l.pincode,
+                stateCode,
+                openingBalancePaise: l.closingBalancePaise,
+                notes: existing?.notes ?? '',
+                source: 'tally',
+                createdAt: existing?.createdAt ?? new Date().toISOString(),
+              });
+            }
+            return { ...prev, parties: Array.from(partyByName.values()) };
           });
         }
+      } catch (err) {
+        notify('error', err instanceof Error ? err.message : 'Failed to load customers from Tally.');
+      }
 
-        const prodByName = new Map(prev.products.map((p) => [p.name.toLowerCase(), p]));
-        for (const item of stockRes.stockItems) {
-          const existing = prodByName.get(item.name.toLowerCase());
-          prodByName.set(item.name.toLowerCase(), {
-            id: existing?.id ?? createId('prd'),
-            name: item.name,
-            sku: existing?.sku ?? '',
-            group: item.group || 'Primary',
-            hsn: item.hsn || existing?.hsn || '',
-            unit: mapTallyUnit(item.unit),
-            salePricePaise: existing?.salePricePaise || item.ratePaise,
-            purchasePricePaise: item.ratePaise || existing?.purchasePricePaise || 0,
-            gstRate: existing?.gstRate ?? 5,
-            taxTreatment: existing?.taxTreatment ?? 'taxable',
-            stockQty: item.stockQty,
-            lowStockAlert: existing?.lowStockAlert ?? 5,
-            isService: false,
-            description: existing?.description ?? '',
-            source: 'tally',
-            createdAt: existing?.createdAt ?? new Date().toISOString(),
+      try {
+        const stockRes = await tallyApi.getStockItems();
+        stockCount = stockRes.stockItems.length;
+        if (stockCount > 0) {
+          setAppState((prev) => {
+            const prodByName = new Map(prev.products.map((p) => [p.name.toLowerCase(), p]));
+            for (const item of stockRes.stockItems) {
+              const existing = prodByName.get(item.name.toLowerCase());
+              prodByName.set(item.name.toLowerCase(), {
+                id: existing?.id ?? createId('prd'),
+                name: item.name,
+                sku: existing?.sku ?? '',
+                group: item.group || 'Primary',
+                hsn: item.hsn || existing?.hsn || '',
+                unit: mapTallyUnit(item.unit),
+                salePricePaise: existing?.salePricePaise || item.ratePaise,
+                purchasePricePaise: item.ratePaise || existing?.purchasePricePaise || 0,
+                gstRate: existing?.gstRate ?? 5,
+                taxTreatment: existing?.taxTreatment ?? 'taxable',
+                stockQty: item.stockQty,
+                lowStockAlert: existing?.lowStockAlert ?? 5,
+                isService: false,
+                description: existing?.description ?? '',
+                source: 'tally',
+                createdAt: existing?.createdAt ?? new Date().toISOString(),
+              });
+            }
+            return { ...prev, products: Array.from(prodByName.values()) };
           });
         }
+      } catch (err) {
+        notify('error', err instanceof Error ? err.message : 'Failed to load stock items from Tally.');
+      }
 
+      try {
+        setLoadingTallyVouchers(true);
+        const vchRes = await tallyApi.getVouchers();
+        voucherCount = vchRes.vouchers.length;
+        setTallyVouchers(vchRes.vouchers);
         const nextSale = vchRes.nextSale;
-        return {
-          ...prev,
-          parties: Array.from(partyByName.values()),
-          products: Array.from(prodByName.values()),
-          business: {
-            ...prev.business,
-            ...(nextSale && nextSale.nextSeq > 1
-              ? {
-                  invoicePrefix: nextSale.prefix,
-                  invoiceSuffix: nextSale.suffix,
-                  nextInvoiceSeq: nextSale.nextSeq,
-                }
-              : {}),
-          },
-        };
-      });
+        if (nextSale && nextSale.nextSeq > 1) {
+          nextNumberLabel = nextSale.nextNumber;
+          setAppState((prev) => ({
+            ...prev,
+            business: {
+              ...prev.business,
+              invoicePrefix: nextSale.prefix,
+              invoiceSuffix: nextSale.suffix,
+              nextInvoiceSeq: nextSale.nextSeq,
+            },
+          }));
+        }
+      } catch {
+        // Optional voucher sequence check shouldn't block billing.
+      } finally {
+        setLoadingTallyVouchers(false);
+      }
 
-      const partyCount = ledgersRes.ledgers.filter(
-        (l) => l.role === 'customer' || l.role === 'supplier',
-      ).length;
-      notify(
-        'success',
-        `Synced ${partyCount} parties, ${stockRes.stockItems.length} stock items · Next invoice: ${vchRes.nextSale.nextNumber}`,
-      );
-    } catch {
-      // Non-fatal: manual Pull buttons remain available.
+      if (partyCount > 0 || stockCount > 0 || voucherCount > 0) {
+        notify(
+          'success',
+          `Synced ${partyCount} parties, ${stockCount} items, ${voucherCount} bills${nextNumberLabel ? ` · Next: ${nextNumberLabel}` : ''}`,
+        );
+      } else {
+        autoSyncedRef.current = false;
+      }
+    } finally {
+      syncInFlightRef.current = false;
+      setSyncingFromTally(false);
     }
   }, [notify]);
 
@@ -234,6 +285,9 @@ export default function App() {
         tallyApi.getStatus(),
         tallyApi.getSyncQueue(),
       ]);
+      const wasConnected = wasConnectedRef.current;
+      wasConnectedRef.current = statusRes.connected;
+
       setBackendReachable(true);
       setTallyConnected(statusRes.connected);
       setCompanies(statusRes.companies);
@@ -242,8 +296,14 @@ export default function App() {
       setCloudProviders(statusRes.cloudProviders);
       setSyncQueue(queueRes.queue);
 
-      if (statusRes.connected && !autoSyncedRef.current) {
+      if (!statusRes.connected) {
+        // Reset so the instant Tally comes back online, we automatically re-sync everything!
+        autoSyncedRef.current = false;
+      } else if (!autoSyncedRef.current || !wasConnected) {
         autoSyncedRef.current = true;
+        if (!wasConnected && silent) {
+          notify('info', 'Tally reconnected — refreshing customers, stock, and bills…');
+        }
         void syncMastersFromTally();
       }
       if (!silent) {
@@ -255,6 +315,8 @@ export default function App() {
         );
       }
     } catch {
+      wasConnectedRef.current = false;
+      autoSyncedRef.current = false;
       setBackendReachable(false);
       setTallyConnected(false);
       if (!silent) {
@@ -265,11 +327,36 @@ export default function App() {
     }
   }, [notify, syncMastersFromTally]);
 
+  // Adaptive polling: check every 4s while offline/reconnecting, every 10s when connected,
+  // plus immediately when the browser tab regains focus!
   useEffect(() => {
     void refreshBackendStatus(true);
-    const interval = setInterval(() => void refreshBackendStatus(true), 20000);
-    return () => clearInterval(interval);
   }, [refreshBackendStatus]);
+
+  useEffect(() => {
+    const intervalMs = tallyConnected ? 10000 : 4000;
+    const interval = setInterval(() => void refreshBackendStatus(true), intervalMs);
+    const onFocus = () => void refreshBackendStatus(true);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [tallyConnected, refreshBackendStatus]);
+
+  // If the user opens Bills & History while connected and the list is still empty, auto-fetch
+  useEffect(() => {
+    if (
+      activeView === 'vouchers' &&
+      tallyConnected &&
+      tallyVouchers.length === 0 &&
+      !loadingTallyVouchers &&
+      !syncInFlightRef.current
+    ) {
+      void handleRefreshTallyVouchers(7);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeView, tallyConnected]);
 
   // Global keyboard shortcuts (Alt+S new sale, Alt+P new purchase, Alt+D dashboard)
   useEffect(() => {
@@ -308,6 +395,241 @@ export default function App() {
       notify('error', err instanceof Error ? err.message : 'Backend proxy unreachable.');
     } finally {
       setRetryingSync(false);
+    }
+  }
+
+  async function handleRefreshTallyVouchers(daysBack: number) {
+    setLoadingTallyVouchers(true);
+    try {
+      const fromDate = addDaysISO(todayISO(), -daysBack);
+      const res = await tallyApi.getVouchers(fromDate);
+      setTallyVouchers(res.vouchers);
+      notify('success', `Loaded ${res.vouchers.length} bill(s) from Tally (last ${daysBack} days).`);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Could not fetch bill history from Tally.');
+    } finally {
+      setLoadingTallyVouchers(false);
+    }
+  }
+
+  function convertDetailToVoucher(detail: TallyVoucherDetailDTO): Voucher {
+    const matchedParty = appState.parties.find(
+      (p) => p.name.toLowerCase() === detail.partyName.toLowerCase(),
+    );
+    const stateCode =
+      detail.partyGstin.length >= 2 && getStateByCode(detail.partyGstin.slice(0, 2))
+        ? detail.partyGstin.slice(0, 2)
+        : matchedParty?.stateCode ?? appState.business.stateCode;
+
+    const lineItems: LineItemDraft[] = detail.items.map((item) => {
+      const prod = appState.products.find((p) => p.name.toLowerCase() === item.name.toLowerCase());
+      const rate = ([0, 5, 12, 18, 28].includes(item.gstRate) ? item.gstRate : 0) as GstRate;
+      return {
+        id: item.id,
+        productId: prod?.id ?? null,
+        name: item.name,
+        hsn: prod?.hsn ?? '',
+        unit: mapTallyUnit(item.unit),
+        qty: item.qty,
+        ratePaise: item.ratePaise,
+        discountMode: 'percent',
+        discountValue: item.discountValue,
+        gstRate: rate,
+        taxTreatment: rate > 0 ? 'taxable' : 'exempt',
+        taxInclusive: false,
+      };
+    });
+
+    const totals = calculateVoucherTotals({
+      items: lineItems,
+      businessStateCode: appState.business.stateCode,
+      placeOfSupplyStateCode: stateCode,
+      taxModeOverride: detail.taxMode,
+      roundOffEnabled: Math.abs(detail.roundOffPaise) > 0,
+    });
+
+    return {
+      id: `tally_${detail.voucherNumber}_${detail.date}`,
+      type: detail.type,
+      voucherNumber: detail.voucherNumber,
+      dcNo: detail.reference || undefined,
+      patientDetails: detail.patientDetails || undefined,
+      date: detail.date,
+      dueDate: addDaysISO(detail.date, appState.business.defaultDueDays),
+      partyId: matchedParty?.id ?? '',
+      partySnapshot: {
+        name: detail.partyName,
+        gstin: detail.partyGstin || matchedParty?.gstin || '',
+        phone: matchedParty?.phone ?? '',
+        address: detail.partyAddress || matchedParty?.address || '',
+        city: matchedParty?.city ?? '',
+        pincode: matchedParty?.pincode ?? '',
+        stateCode,
+      },
+      placeOfSupplyStateCode: stateCode,
+      taxModeOverride: detail.taxMode,
+      reverseCharge: false,
+      roundOffEnabled: Math.abs(detail.roundOffPaise) > 0,
+      items: lineItems,
+      extraCharge: null,
+      notes: detail.narration,
+      terms: appState.business.defaultTerms,
+      payments: [],
+      totals,
+      tallySyncState: 'synced',
+      tallyMasterId: detail.masterId || undefined,
+      tallyGuid: detail.guid || undefined,
+      tallyRemoteId: detail.remoteId || undefined,
+      createdAt: `${detail.date}T00:00:00.000Z`,
+      updatedAt: `${detail.date}T00:00:00.000Z`,
+    };
+  }
+
+  async function loadTallyDetailAndRun(
+    row: TallyVoucherDTO,
+    action: 'preview' | 'duplicate' | 'edit',
+  ) {
+    const key = `${row.date}|${row.voucherNumber}`;
+    setLoadingDetailKey(key);
+    try {
+      const res = await tallyApi.getVoucherDetail(row.voucherNumber, row.date);
+      const voucher = convertDetailToVoucher(res.detail);
+      if (action === 'preview') {
+        setPreviewVoucher(voucher);
+      } else if (action === 'edit') {
+        setDuplicateDraft(null);
+        setEditingVoucher(voucher);
+        setActiveView(voucher.type === 'sale' ? 'new-sale' : 'new-purchase');
+      } else {
+        setEditingVoucher(null);
+        setDuplicateDraft(voucher);
+        setActiveView(voucher.type === 'sale' ? 'new-sale' : 'new-purchase');
+        notify('info', `Copied ${voucher.voucherNumber} into a new draft.`);
+      }
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Could not load voucher detail from Tally.');
+    } finally {
+      setLoadingDetailKey(null);
+    }
+  }
+
+  async function handleExportBatchPdfs(
+    bills: TallyVoucherDTO[],
+    label: string,
+    templateStyle: InvoiceTemplateStyle = 'classic',
+  ) {
+    if (bills.length === 0) {
+      notify('info', 'No bills selected to export.');
+      return;
+    }
+    setExportingMonthProgress(`PDF 0/${bills.length}…`);
+    try {
+      const files: Array<{ filename: string; pdfBase64: string }> = [];
+      for (let i = 0; i < bills.length; i += 1) {
+        const b = bills[i]!;
+        setExportingMonthProgress(`PDF ${i + 1}/${bills.length}…`);
+        try {
+          const detailRes = await tallyApi.getVoucherDetail(b.voucherNumber, b.date);
+          const v = convertDetailToVoucher(detailRes.detail);
+          const { base64, filename } = await generateVoucherPdfBlob(
+            v,
+            appState.business,
+            'ORIGINAL FOR RECIPIENT',
+            { templateStyle },
+          );
+          files.push({ filename, pdfBase64: base64 });
+        } catch {
+          // Skip individual unreadable voucher
+        }
+      }
+      if (files.length === 0) {
+        notify('error', 'Could not generate PDFs for the selected bills.');
+        return;
+      }
+      setExportingMonthProgress('Zipping…');
+      const monthKey = bills[0]?.date.slice(0, 7) || todayISO().slice(0, 7);
+      const zipName = await tallyApi.downloadMonthPdfsZip({
+        month: monthKey,
+        files,
+        saveOnServer: true,
+      });
+      notify('success', `Exported ${files.length} PDF(s) (${label}) → ${zipName}`);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'PDF ZIP export failed.');
+    } finally {
+      setExportingMonthProgress(null);
+    }
+  }
+
+  async function handleSwitchCompany(nextCompanyName: string) {
+    try {
+      const res = await tallyApi.saveSettings({ companyName: nextCompanyName });
+      setBackendSettings(res.settings);
+      setActiveCompanyName(nextCompanyName);
+      setTallyVouchers([]);
+      autoSyncedRef.current = false;
+      notify('info', `Switching to "${nextCompanyName}" — syncing masters & bills…`);
+      void refreshBackendStatus(true);
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Could not switch company.');
+    }
+  }
+
+  async function handleExportMonthPdfs(month: string) {
+    setExportingMonthProgress('Loading month…');
+    try {
+      const [yStr, mStr] = month.split('-');
+      const year = Number(yStr);
+      const mon = Number(mStr);
+      const fromDate = `${month}-01`;
+      const lastDay = new Date(year, mon, 0).getDate();
+      const toDate = `${month}-${String(lastDay).padStart(2, '0')}`;
+
+      const listRes = await tallyApi.getVouchers(fromDate, toDate);
+      const bills = listRes.vouchers.filter((v) => v.date.startsWith(month));
+      if (bills.length === 0) {
+        notify('info', `No Tally bills found for ${month}.`);
+        return;
+      }
+
+      const files: Array<{ filename: string; pdfBase64: string }> = [];
+      for (let i = 0; i < bills.length; i += 1) {
+        const b = bills[i]!;
+        setExportingMonthProgress(`PDF ${i + 1}/${bills.length}…`);
+        try {
+          const detailRes = await tallyApi.getVoucherDetail(b.voucherNumber, b.date);
+          const v = convertDetailToVoucher(detailRes.detail);
+          const { base64, filename } = await generateVoucherPdfBlob(
+            v,
+            appState.business,
+            'ORIGINAL FOR RECIPIENT',
+            { templateStyle: appState.business.defaultTemplateStyle ?? 'classic' },
+          );
+          files.push({ filename, pdfBase64: base64 });
+        } catch {
+          // Skip individual unreadable voucher without aborting whole month export
+        }
+      }
+
+      if (files.length === 0) {
+        notify('error', `Could not generate PDFs for ${month}.`);
+        return;
+      }
+
+      setExportingMonthProgress('Zipping…');
+      const zipName = await tallyApi.downloadMonthPdfsZip({
+        month,
+        files,
+        saveOnServer: true,
+      });
+      notify(
+        'success',
+        `Saved ${files.length} PDF(s) on server laptop & downloaded ${zipName}!`,
+      );
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Month PDF export failed.');
+    } finally {
+      setExportingMonthProgress(null);
     }
   }
 
@@ -489,10 +811,11 @@ export default function App() {
   // Save Voucher + Stock auto-adjust + Tally Sync
   async function handleSaveVoucher(
     voucher: Voucher,
-    options: { openPreview: boolean },
+    options: { openPreview: boolean; action: 'Create' | 'Alter' },
   ): Promise<{ ok: boolean; error?: string }> {
     let tallySyncState: Voucher['tallySyncState'] = 'local';
     let tallySyncError: string | null = null;
+    const isAlter = options.action === 'Alter';
 
     if (backendReachable) {
       try {
@@ -502,10 +825,14 @@ export default function App() {
             placeOfSupplyStateName: getStateByCode(voucher.placeOfSupplyStateCode)?.name ?? '',
           },
           true,
+          options.action,
         );
         if (res.synced) {
           tallySyncState = 'synced';
-          notify('success', `${voucher.voucherNumber} saved and synced to Tally!`);
+          notify(
+            'success',
+            `${voucher.voucherNumber} ${isAlter ? 'updated' : 'saved'} and synced to Tally!`,
+          );
         } else if (res.queued) {
           tallySyncState = 'queued';
           notify('info', `${voucher.voucherNumber} saved locally & added to Tally Sync Queue.`);
@@ -527,43 +854,73 @@ export default function App() {
     };
 
     setAppState((prev) => {
-      const updatedProducts = prev.products.map((prod) => {
-        if (prod.isService) return prod;
-        const delta = finalVoucher.items
-          .filter((item) => item.productId === prod.id)
-          .reduce((sum, item) => sum + item.qty, 0);
-        if (delta === 0) return prod;
-        const nextQty =
-          finalVoucher.type === 'sale'
-            ? Math.max(0, prod.stockQty - delta)
-            : prod.stockQty + delta;
-        return { ...prod, stockQty: nextQty };
-      });
+      const updatedProducts = isAlter
+        ? prev.products
+        : prev.products.map((prod) => {
+            if (prod.isService) return prod;
+            const delta = finalVoucher.items
+              .filter((item) => item.productId === prod.id)
+              .reduce((sum, item) => sum + item.qty, 0);
+            if (delta === 0) return prod;
+            const nextQty =
+              finalVoucher.type === 'sale'
+                ? Math.max(0, prod.stockQty - delta)
+                : prod.stockQty + delta;
+            return { ...prod, stockQty: nextQty };
+          });
+
+      const existsLocally = prev.vouchers.some((v) => v.id === finalVoucher.id);
+      const nextVouchers = existsLocally
+        ? prev.vouchers.map((v) => (v.id === finalVoucher.id ? finalVoucher : v))
+        : [finalVoucher, ...prev.vouchers];
 
       return {
         ...prev,
         products: updatedProducts,
-        vouchers: [finalVoucher, ...prev.vouchers],
-        business: {
-          ...prev.business,
-          nextInvoiceSeq:
-            finalVoucher.type === 'sale'
-              ? prev.business.nextInvoiceSeq + 1
-              : prev.business.nextInvoiceSeq,
-          nextPurchaseSeq:
-            finalVoucher.type === 'purchase'
-              ? prev.business.nextPurchaseSeq + 1
-              : prev.business.nextPurchaseSeq,
-        },
+        vouchers: nextVouchers,
+        business: isAlter
+          ? prev.business
+          : {
+              ...prev.business,
+              nextInvoiceSeq:
+                finalVoucher.type === 'sale'
+                  ? prev.business.nextInvoiceSeq + 1
+                  : prev.business.nextInvoiceSeq,
+              nextPurchaseSeq:
+                finalVoucher.type === 'purchase'
+                  ? prev.business.nextPurchaseSeq + 1
+                  : prev.business.nextPurchaseSeq,
+            },
       };
     });
 
     setDuplicateDraft(null);
+    setEditingVoucher(null);
     setComposerPartyId(null);
     void refreshBackendStatus(true);
 
     if (options.openPreview) {
       setPreviewVoucher(finalVoucher);
+    }
+
+    if (appState.business.autoSavePdfOnServer && backendReachable) {
+      void (async () => {
+        try {
+          const { base64, filename } = await generateVoucherPdfBlob(
+            finalVoucher,
+            appState.business,
+            'ORIGINAL FOR RECIPIENT',
+            { templateStyle: appState.business.defaultTemplateStyle ?? 'classic' },
+          );
+          await tallyApi.savePdfToServer({
+            pdfBase64: base64,
+            filename,
+            month: finalVoucher.date.slice(0, 7),
+          });
+        } catch {
+          // Optional auto-save failure does not interrupt billing.
+        }
+      })();
     }
 
     return { ok: true };
@@ -615,7 +972,7 @@ export default function App() {
     <div className="min-h-screen flex bg-canvas text-ink">
       {/* Desktop Sidebar */}
       <aside className="no-print hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 z-20">
-        <div className="px-5 py-5 border-b border-slate-100">
+        <div className="px-5 py-4 border-b border-slate-100 space-y-2.5">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-brand-600 text-white flex items-center justify-center font-display font-extrabold text-lg shadow-xs">
               TB
@@ -625,9 +982,38 @@ export default function App() {
                 TallyBridge
               </div>
               <div className="text-[11px] font-medium text-slate-500 truncate">
-                {appState.business.name}
+                {activeCompanyName || appState.business.name}
               </div>
             </div>
+          </div>
+
+          {/* Always-visible Company Switcher */}
+          <div>
+            <label htmlFor="sidebar-company" className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+              Active Company
+            </label>
+            <select
+              id="sidebar-company"
+              value={activeCompanyName || backendSettings?.companyName || ''}
+              onChange={(e) => void handleSwitchCompany(e.target.value)}
+              disabled={companies.length === 0}
+              className="w-full rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800 disabled:opacity-70"
+            >
+              {companies.length > 0 ? (
+                companies.map((c) => (
+                  <option key={c.name} value={c.name}>
+                    {c.name}
+                  </option>
+                ))
+              ) : (
+                <option value="">{activeCompanyName || appState.business.name}</option>
+              )}
+            </select>
+            {companies.length === 1 && (
+              <p className="text-[10px] text-slate-400 mt-1">
+                1 company open in TallyPrime
+              </p>
+            )}
           </div>
         </div>
 
@@ -663,7 +1049,10 @@ export default function App() {
         <div className="p-4 border-t border-slate-100 space-y-2">
           <button
             type="button"
-            onClick={() => void refreshBackendStatus(false)}
+            onClick={() => {
+              autoSyncedRef.current = false;
+              void refreshBackendStatus(false);
+            }}
             className="w-full rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 px-3 py-2.5 text-left transition-colors cursor-pointer"
           >
             <div className="flex items-center justify-between gap-2">
@@ -724,6 +1113,7 @@ export default function App() {
           {activeView === 'dashboard' && (
             <DashboardView
               vouchers={appState.vouchers}
+              tallyVouchers={tallyVouchers}
               products={appState.products}
               partyCount={appState.parties.length}
               tallyConnected={tallyConnected}
@@ -734,6 +1124,13 @@ export default function App() {
               onRetrySync={() => void handleRetrySync()}
               onNavigate={setActiveView}
               onOpenPreview={setPreviewVoucher}
+              onEditLocalVoucher={(v) => {
+                setDuplicateDraft(null);
+                setEditingVoucher(v);
+                setActiveView(v.type === 'sale' ? 'new-sale' : 'new-purchase');
+              }}
+              onPreviewTallyVoucher={(row) => void loadTallyDetailAndRun(row, 'preview')}
+              onEditTallyVoucher={(row) => void loadTallyDetailAndRun(row, 'edit')}
             />
           )}
 
@@ -746,9 +1143,12 @@ export default function App() {
               tallyConnected={tallyConnected}
               initialPartyId={composerPartyId}
               draftFromVoucher={duplicateDraft}
-              onSwitchMode={(nextMode: VoucherType) =>
-                setActiveView(nextMode === 'sale' ? 'new-sale' : 'new-purchase')
-              }
+              editingVoucher={editingVoucher}
+              onCancelEdit={() => setEditingVoucher(null)}
+              onSwitchMode={(nextMode: VoucherType) => {
+                setEditingVoucher(null);
+                setActiveView(nextMode === 'sale' ? 'new-sale' : 'new-purchase');
+              }}
               onRequestAddParty={(role, initialName) =>
                 setPartyModal({
                   open: true,
@@ -773,13 +1173,27 @@ export default function App() {
           {activeView === 'vouchers' && (
             <VouchersView
               vouchers={appState.vouchers}
+              tallyVouchers={tallyVouchers}
+              loadingTallyVouchers={loadingTallyVouchers}
+              loadingDetailKey={loadingDetailKey}
+              exportingMonthProgress={exportingMonthProgress}
+              onExportMonthPdfs={(m) => void handleExportMonthPdfs(m)}
+              onRefreshTallyVouchers={(days) => void handleRefreshTallyVouchers(days)}
+              onPreviewTallyVoucher={(row) => void loadTallyDetailAndRun(row, 'preview')}
+              onEditTallyVoucher={(row) => void loadTallyDetailAndRun(row, 'edit')}
+              onDuplicateTallyVoucher={(row) => void loadTallyDetailAndRun(row, 'duplicate')}
               onOpenPreview={setPreviewVoucher}
+              onEditLocalVoucher={(v) => {
+                setDuplicateDraft(null);
+                setEditingVoucher(v);
+                setActiveView(v.type === 'sale' ? 'new-sale' : 'new-purchase');
+              }}
               onDuplicate={(v) => {
+                setEditingVoucher(null);
                 setDuplicateDraft(v);
                 setActiveView(v.type === 'sale' ? 'new-sale' : 'new-purchase');
                 notify('info', `Copied items from ${v.voucherNumber} into a new draft.`);
               }}
-              onRecordPayment={setPaymentVoucher}
               onDelete={(v) =>
                 setConfirmState({
                   open: true,
@@ -843,6 +1257,7 @@ export default function App() {
                 setDuplicateDraft(null);
                 setActiveView(party.role === 'supplier' ? 'new-purchase' : 'new-sale');
               }}
+              onViewPartyBills={(party) => setBillsParty(party)}
             />
           )}
 
@@ -898,6 +1313,14 @@ export default function App() {
                   }
                 } catch (err) {
                   notify('error', err instanceof Error ? err.message : 'Backup failed.');
+                }
+              }}
+              onExportTallyXml={async () => {
+                try {
+                  const filename = await tallyApi.downloadTallyXmlBackup();
+                  notify('success', `Downloaded official Tally XML backup: ${filename}`);
+                } catch (err) {
+                  notify('error', err instanceof Error ? err.message : 'Tally XML export failed.');
                 }
               }}
               onSaveReminder={async (enabled, time, tallyDataPath, cloudFolderPath) => {
@@ -1007,6 +1430,14 @@ export default function App() {
         business={appState.business}
         onClose={() => setPreviewVoucher(null)}
         onNotify={notify}
+      />
+
+      <PartyBillsModal
+        party={billsParty}
+        onClose={() => setBillsParty(null)}
+        defaultTemplateStyle={appState.business.defaultTemplateStyle ?? 'classic'}
+        onPreviewTallyVoucher={(row) => void loadTallyDetailAndRun(row, 'preview')}
+        onExportBatchPdfs={handleExportBatchPdfs}
       />
 
       <RecordPaymentModal
