@@ -29,6 +29,7 @@ export function ReportsView({
   const [loadedMonth, setLoadedMonth] = useState<string | null>(null);
   const [hsnDrafts, setHsnDrafts] = useState<Record<string, string>>({});
   const [savingHsnId, setSavingHsnId] = useState<string | null>(null);
+  const [hsnVisibleLimit, setHsnVisibleLimit] = useState(30);
 
   async function loadMonth(targetMonth: string) {
     setLoading(true);
@@ -230,7 +231,7 @@ export function ReportsView({
             </Badge>
           </div>
           <div className="p-4 max-h-[380px] overflow-y-auto space-y-2">
-            {missingHsnProducts.slice(0, 30).map((p) => {
+            {missingHsnProducts.slice(0, hsnVisibleLimit).map((p) => {
               const draft = hsnDrafts[p.id] ?? '';
               const isSaving = savingHsnId === p.id;
               return (
@@ -295,10 +296,16 @@ export function ReportsView({
                 All products have HSN codes filled in.
               </p>
             )}
-            {missingHsnProducts.length > 30 && (
-              <p className="text-xs text-slate-500 text-center pt-1">
-                …and {missingHsnProducts.length - 30} more items without HSN.
-              </p>
+            {missingHsnProducts.length > hsnVisibleLimit && (
+              <div className="pt-1 text-center">
+                <button
+                  type="button"
+                  onClick={() => setHsnVisibleLimit((n) => n + 30)}
+                  className="text-xs font-bold text-brand-700 hover:underline cursor-pointer"
+                >
+                  Show more ({missingHsnProducts.length - hsnVisibleLimit} remaining)
+                </button>
+              </div>
             )}
           </div>
         </section>

@@ -17,6 +17,8 @@ interface PartiesViewProps {
   onViewPartyBills: (party: Party) => void;
 }
 
+const PAGE_SIZE = 60;
+
 export function PartiesView({
   parties,
   tallyConnected,
@@ -30,6 +32,7 @@ export function PartiesView({
 }: PartiesViewProps) {
   const [query, setQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | 'customer' | 'supplier'>('all');
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
   const filtered = useMemo(() => {
     const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -82,9 +85,12 @@ export function PartiesView({
           <input
             type="search"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setVisibleCount(PAGE_SIZE);
+            }}
             placeholder="Search by name, address, phone, city, or GSTIN…"
-            className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-2 text-sm bg-white"
+            className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-2.5 text-sm bg-white"
           />
         </div>
         <div className="inline-flex rounded-lg border border-slate-300 bg-slate-50 p-0.5">
@@ -92,7 +98,10 @@ export function PartiesView({
             <button
               key={tab}
               type="button"
-              onClick={() => setRoleFilter(tab)}
+              onClick={() => {
+                setRoleFilter(tab);
+                setVisibleCount(PAGE_SIZE);
+              }}
               className={`px-3.5 py-1.5 text-xs font-bold rounded-md capitalize cursor-pointer ${
                 roleFilter === tab ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
               }`}
@@ -104,7 +113,7 @@ export function PartiesView({
       </search>
 
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-        {filtered.map((party) => (
+        {filtered.slice(0, visibleCount).map((party) => (
           <article
             key={party.id}
             className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs flex flex-col justify-between gap-4 hover:border-slate-300 transition-colors"
@@ -198,6 +207,22 @@ export function PartiesView({
           </div>
         )}
       </div>
+
+      {filtered.length > visibleCount && (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600 shadow-xs">
+          <span>
+            Showing <strong>{Math.min(visibleCount, filtered.length)}</strong> of{' '}
+            <strong>{filtered.length}</strong> parties
+          </span>
+          <button
+            type="button"
+            onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
+            className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 hover:bg-slate-100 font-bold text-slate-800 cursor-pointer"
+          >
+            Show {Math.min(PAGE_SIZE, filtered.length - visibleCount)} more
+          </button>
+        </div>
+      )}
     </div>
   );
 }

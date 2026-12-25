@@ -50,7 +50,7 @@ export function VouchersView({
   onDelete,
 }: VouchersViewProps) {
   const [sourceTab, setSourceTab] = useState<'tally' | 'local'>('tally');
-  const [daysBack, setDaysBack] = useState(7);
+  const [daysBack, setDaysBack] = useState(30);
   const [exportMonth, setExportMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [query, setQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | 'sale' | 'purchase'>('all');

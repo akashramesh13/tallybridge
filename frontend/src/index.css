@@ -24,7 +24,7 @@
 }
 
 html[data-large-text="true"] {
-  font-size: 112.5%;
+  font-size: 115%;
 }
 
 body {
@@ -40,6 +40,11 @@ body {
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Slightly stronger muted readability and smoother scrolling */
+html {
+  scroll-behavior: smooth;
 }
 
 /* High-contrast accessible focus ring */

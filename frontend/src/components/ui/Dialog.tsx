@@ -95,9 +95,9 @@ export function Dialog({
       <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 flex flex-col max-h-[90vh] overflow-hidden">
         <div className="no-print flex items-start justify-between gap-4 px-5 py-4 border-b border-slate-200 bg-slate-50/70">
           <div>
-            <h1 id={titleId} className="font-display text-lg font-bold text-slate-900">
+            <h2 id={titleId} className="font-display text-lg font-bold text-slate-900">
               {title}
-            </h1>
+            </h2>
             {subtitle && <p className="text-sm text-slate-600 mt-0.5">{subtitle}</p>}
           </div>
           <button

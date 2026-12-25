@@ -47,7 +47,7 @@ export function ToastStack({
               type="button"
               onClick={() => onDismiss(toast.id)}
               aria-label="Dismiss notification"
-              className="text-slate-400 hover:text-slate-700 cursor-pointer"
+              className="p-1 -m-1 rounded-md text-slate-500 hover:text-slate-900 hover:bg-black/5 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>

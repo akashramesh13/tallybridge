@@ -132,6 +132,7 @@ export default function App() {
     open: boolean;
     title: string;
     description: string;
+    confirmLabel?: string;
     onConfirm: () => void;
   }>({ open: false, title: '', description: '', onConfirm: () => undefined });
 
@@ -140,9 +141,10 @@ export default function App() {
   const notify = useCallback((tone: ToastMessage['tone'], text: string) => {
     const id = createId('toast');
     setToasts((prev) => [...prev.slice(-3), { id, tone, text }]);
+    const durationMs = tone === 'error' ? 10000 : 4800;
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4800);
+    }, durationMs);
   }, []);
 
   // Persist local state
@@ -356,7 +358,7 @@ export default function App() {
       !loadingTallyVouchers &&
       !syncInFlightRef.current
     ) {
-      void handleRefreshTallyVouchers(7);
+      void handleRefreshTallyVouchers(30);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeView, tallyConnected]);
@@ -646,6 +648,7 @@ export default function App() {
         open: true,
         title: `Cancel ${row.voucherNumber} in Tally?`,
         description: `This marks "${row.voucherNumber}" (${row.partyName}) as Cancelled inside TallyPrime (audit trail is preserved, amount becomes ₹0).`,
+        confirmLabel: 'Yes, Cancel Bill',
         onConfirm: () => {
           setConfirmState((c) => ({ ...c, open: false }));
           void (async () => {
@@ -947,9 +950,8 @@ export default function App() {
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Tally returned an error.';
-        tallySyncState = 'error';
-        tallySyncError = msg;
-        notify('error', `Saved locally, but Tally rejected it: ${msg}`);
+        notify('error', `Tally rejected ${voucher.voucherNumber}: ${msg}. Your form items were kept so you can fix and retry.`);
+        return { ok: false, error: msg };
       }
     } else {
       notify('success', `${voucher.voucherNumber} saved locally.`);
@@ -1144,7 +1146,7 @@ export default function App() {
 
           {/* Always-visible Company Switcher (Open + Closed on Disk) */}
           <div>
-            <label htmlFor="sidebar-company" className="block text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+            <label htmlFor="sidebar-company" className="block text-[11px] font-bold uppercase tracking-wider text-slate-600 mb-1">
               Active Company
             </label>
             <select
@@ -1175,7 +1177,7 @@ export default function App() {
               )}
             </select>
             {companiesOnDisk.length > companies.length && (
-              <p className="text-[10px] text-slate-500 mt-1 leading-snug">
+              <p className="text-[11px] text-slate-600 mt-1 leading-snug">
                 {companiesOnDisk.length} on disk · open others in TallyPrime to switch
               </p>
             )}
@@ -1271,6 +1273,19 @@ export default function App() {
             <span className="font-display font-extrabold text-slate-900">TallyBridge</span>
           </div>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                setAppState((prev) => ({
+                  ...prev,
+                  business: { ...prev.business, largeText: !prev.business.largeText },
+                }))
+              }
+              title="Toggle text size"
+              className="px-2 py-1 rounded-lg border border-slate-300 bg-white text-xs font-bold text-brand-700 cursor-pointer"
+            >
+              {appState.business.largeText ? 'A+' : 'A'}
+            </button>
             <span
               className={`w-2.5 h-2.5 rounded-full ${tallyConnected ? 'bg-emerald-500' : 'bg-red-500'}`}
               title={tallyConnected ? 'Tally Connected' : 'Tally Offline'}
@@ -1624,7 +1639,7 @@ export default function App() {
         open={confirmState.open}
         title={confirmState.title}
         description={confirmState.description}
-        confirmLabel="Yes, delete"
+        confirmLabel={confirmState.confirmLabel ?? 'Yes, delete'}
         onCancel={() => setConfirmState((c) => ({ ...c, open: false }))}
         onConfirm={confirmState.onConfirm}
       />

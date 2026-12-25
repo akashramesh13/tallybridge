@@ -165,16 +165,58 @@ export function InvoiceComposer({
   const [terms, setTerms] = useState(business.defaultTerms);
   const [saving, setSaving] = useState(false);
   const [inlineError, setInlineError] = useState<string | null>(null);
+  const wasEditingRef = useRef(false);
 
-  // Populate fields when editing an existing voucher
+  const hasUnsavedWork = useMemo(
+    () =>
+      Boolean(
+        items.some((i) => i.name.trim() && i.qty > 0) ||
+          patientDetails.trim() ||
+          notes.trim() ||
+          extraAmount.trim(),
+      ),
+    [items, patientDetails, notes, extraAmount],
+  );
+
+  // Warn before accidental browser refresh/close when a bill has items typed in
   useEffect(() => {
-    if (!editingVoucher) return;
+    if (!hasUnsavedWork) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [hasUnsavedWork]);
+
+  // Populate fields when editing an existing voucher; reset cleanly when cancelling edit
+  useEffect(() => {
+    if (!editingVoucher) {
+      if (wasEditingRef.current) {
+        wasEditingRef.current = false;
+        setItems([emptyLine()]);
+        setPatientDetails('');
+        setDcNo('');
+        setPoNumber('');
+        setSupplierInvoiceNumber('');
+        setNotes('');
+        setExtraAmount('');
+        setPaymentMode('credit');
+        setPaymentRef('');
+        setTaxMethod('per_item');
+        setTaxModeOverride(null);
+        setInlineError(null);
+      }
+      return;
+    }
+    wasEditingRef.current = true;
     setVoucherNumber(editingVoucher.voucherNumber);
     setDate(editingVoucher.date);
     setDueDate(editingVoucher.dueDate);
     setPartyId(editingVoucher.partyId);
     setPlaceOfSupply(editingVoucher.placeOfSupplyStateCode);
     setTaxModeOverride(editingVoucher.taxModeOverride);
+    setTaxMethod('per_item');
     setReverseCharge(editingVoucher.reverseCharge);
     setRoundOffEnabled(editingVoucher.roundOffEnabled);
     setItems(editingVoucher.items.map((item) => ({ ...item })));
@@ -182,6 +224,7 @@ export function InvoiceComposer({
     setDcNo(editingVoucher.dcNo ?? '');
     setPoNumber(editingVoucher.poNumber ?? '');
     setSupplierInvoiceNumber(editingVoucher.supplierInvoiceNumber ?? '');
+    setPaymentMode('credit');
     setNotes(editingVoucher.notes);
     setTerms(editingVoucher.terms || business.defaultTerms);
   }, [editingVoucher, business.defaultTerms]);
@@ -349,6 +392,12 @@ export function InvoiceComposer({
   function buildVoucherObject(): Voucher | null {
     if (!selectedParty) {
       setInlineError(`Please choose or add a ${isSale ? 'customer' : 'supplier'} first.`);
+      return null;
+    }
+    const namedWithoutQtyIndex = items.findIndex((item) => item.name.trim() && !(item.qty > 0));
+    if (namedWithoutQtyIndex >= 0) {
+      const bad = items[namedWithoutQtyIndex]!;
+      setInlineError(`Row ${namedWithoutQtyIndex + 1} ("${bad.name}"): please enter a quantity greater than 0.`);
       return null;
     }
     const validItems = items.filter((item) => item.name.trim() && item.qty > 0);
@@ -888,7 +937,7 @@ export function InvoiceComposer({
                 <th className="py-3 px-2 w-[9%]">HSN</th>
                 <th className="py-3 px-2 w-[9%] text-right">Qty</th>
                 <th className="py-3 px-2 w-[12%] text-right">Rate (₹)</th>
-                <th className="py-3 px-2 w-[10%] text-right">Disc %</th>
+                <th className="py-3 px-2 w-[10%] text-right">Discount %</th>
                 <th className="py-3 px-2 w-[12%]">GST %</th>
                 <th className="py-3 px-3 w-[12%] text-right">Amount</th>
                 <th className="py-3 px-2 w-[5%]" aria-label="Remove row" />
@@ -927,7 +976,11 @@ export function InvoiceComposer({
                         value={item.hsn}
                         onChange={(e) => updateLine(item.id, { hsn: e.target.value })}
                         placeholder="HSN"
-                        className="w-full rounded-lg border border-slate-300 px-2 py-2 text-xs tabular-nums bg-white"
+                        className={`w-full rounded-lg border px-2.5 py-2 text-sm tabular-nums ${
+                          item.name.trim() && !item.hsn.trim()
+                            ? 'border-amber-300 bg-amber-50/40'
+                            : 'border-slate-300 bg-white'
+                        }`}
                       />
                       {(() => {
                         const matched = findMatchedProduct(item);
@@ -938,7 +991,7 @@ export function InvoiceComposer({
                             type="button"
                             onClick={() => void onUpdateProductHsn?.(matched, nextHsn)}
                             title={`Save HSN ${nextHsn} onto "${matched.name}"${tallyConnected ? ' in Tally' : ''}`}
-                            className="mt-1 block text-left text-[10px] font-bold text-brand-700 hover:underline cursor-pointer leading-tight"
+                            className="mt-1 block text-left text-xs font-bold text-brand-700 hover:underline cursor-pointer leading-tight"
                           >
                             Update product
                           </button>
@@ -1289,6 +1342,26 @@ export function InvoiceComposer({
             </div>
           </div>
         </section>
+      </div>
+
+      {/* Sticky mobile/tablet footer bar so Total + Save stay visible while scrolling */}
+      <div className="no-print lg:hidden fixed inset-x-0 bottom-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 px-4 py-3 shadow-lg flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+            Grand Total
+          </div>
+          <div className="font-display text-lg font-extrabold text-brand-700 tabular-nums leading-tight">
+            {formatINR(totals.grandTotalPaise)}
+          </div>
+        </div>
+        <button
+          type="submit"
+          disabled={saving}
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-brand-600 hover:bg-brand-700 disabled:opacity-60 text-white font-bold text-sm shadow-sm cursor-pointer shrink-0"
+        >
+          <Save className="w-4 h-4" />
+          {saving ? 'Saving…' : editingVoucher ? 'Update Bill' : 'Save & Sync'}
+        </button>
       </div>
     </form>
   );
